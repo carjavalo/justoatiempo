@@ -1,3 +1,4 @@
+import { AvisoBorrador } from '@/components/aviso-borrador';
 import { BotonEnviar } from '@/components/boton-enviar';
 import { ArrowLeft } from '@/components/iconos';
 import { Button } from '@/components/ui/button';
@@ -71,14 +72,7 @@ export function FormularioLateral({
                     <SheetDescription>{descripcion}</SheetDescription>
                 </SheetHeader>
                 <form onSubmit={enviar} noValidate className="flex min-h-0 flex-1 flex-col">
-                    {recuperado && (
-                        <div className="bg-secondary/60 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-6 py-2.5 text-xs">
-                            <p>Sigue lo que estabas escribiendo sin guardar.</p>
-                            <button type="button" onClick={onDescartar} className="text-primary focus-visible:ring-ring rounded-sm font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-hidden">
-                                Empezar de nuevo
-                            </button>
-                        </div>
-                    )}
+                    {recuperado && onDescartar && <AvisoBorrador onDescartar={onDescartar} className="border-b px-6 py-2.5" />}
                     <div className="grid flex-1 content-start gap-5 overflow-y-auto px-6 py-6">{children}</div>
                     <div className="bg-card flex flex-wrap items-center justify-between gap-3 border-t px-6 py-4">
                         <Button type="button" variant="ghost" onClick={() => onCambio(false)} className="h-10 rounded-lg px-3 font-semibold">

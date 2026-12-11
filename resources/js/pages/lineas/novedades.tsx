@@ -27,14 +27,14 @@ import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { useBorrador } from '@/hooks/use-borrador';
+import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import { aFecha, fmt, haceCuanto } from '@/lib/formato';
 import { propsCampo } from '@/lib/formularios';
 import { cn } from '@/lib/utils';
 import { type Paginado } from '@/types';
 import { router, useForm } from '@inertiajs/react';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 
 type Gravedad = 'ninguna' | 'leve' | 'grave';
 type Estado = 'abierta' | 'en_seguimiento' | 'cerrada';
@@ -552,12 +552,8 @@ function DialogoRegistrar({
           }
         : { fecha: hoy, lugar: lugares.length === 1 ? lugares[0].valor : '', user_id: '', tipo: '', gravedad: '', descripcion: '' };
     const form = useForm(inicial);
-    const borrador = useBorrador(`novedades-${linea.slug}`, form);
     // El borrador de esta novedad (o de la nueva) se recupera al abrir
-    useEffect(() => {
-        borrador.abrir(novedad?.id ?? null, inicial);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    const borrador = useBorradorAlAbrir(`novedades-${linea.slug}`, novedad?.id ?? null, form);
     const delLugar = personas.filter((p) => form.data.lugar && p.lugares.includes(form.data.lugar));
     // Quien ya está en la novedad se conserva aunque hoy no tenga asignación allí
     const personasLugar =
@@ -594,19 +590,8 @@ function DialogoRegistrar({
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar={novedad ? 'Guardar cambios' : 'Registrar'}
+            borrador={borrador}
         >
-            {borrador.recuperado && (
-                <p className="bg-secondary/60 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-xs">
-                    Sigue lo que estabas escribiendo sin guardar.
-                    <button
-                        type="button"
-                        onClick={borrador.descartar}
-                        className="text-primary focus-visible:ring-ring rounded-sm font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
-                    >
-                        Empezar de nuevo
-                    </button>
-                </p>
-            )}
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
                 <Campo id="fecha" etiqueta="Fecha" requerido error={form.errors.fecha}>
                     <Input
@@ -703,6 +688,7 @@ function DialogoSeguimiento({
         accion: '',
         accion_descripcion: '',
     });
+    const borrador = useBorradorAlAbrir('novedades-seguimiento', novedad.id, form);
     // Para cerrarla hay que contar cómo se resolvió, salvo que no haya sido una falta o ya esté cerrada
     const pideCierre = form.data.estado === 'cerrada' && novedad.estado !== 'cerrada' && novedad.gravedad !== 'ninguna';
     const ultima = novedad.seguimientos.filter((p) => p.nota).slice(-1)[0];
@@ -711,7 +697,13 @@ function DialogoSeguimiento({
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.patch(route('novedades.seguimiento', novedad.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.patch(route('novedades.seguimiento', novedad.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
@@ -730,6 +722,7 @@ function DialogoSeguimiento({
                       ? 'Reabrir'
                       : 'Guardar seguimiento'
             }
+            borrador={borrador}
         >
             <p className="bg-muted/50 rounded-lg px-3 py-2 text-sm whitespace-pre-line">{novedad.descripcion}</p>
             {ultima && (

@@ -154,11 +154,14 @@ export function AccionesFila({ nombre, activo, urlEstado, onEditar, consecuencia
 /**
  * Confirmación antes de eliminar. Nada se borra de la base: lo eliminado deja de verse y queda en el historial (con
  * quién y cuándo). Con `campos`, se elige algo antes (p. ej. a qué rol pasan sus personas) y va con la petición; si el
- * servidor lo rechaza, el mensaje se muestra aquí y la confirmación sigue abierta.
+ * servidor lo rechaza, el mensaje se muestra aquí y la confirmación sigue abierta. `titulo` y `verbo` la adaptan a lo
+ * que se quita (p. ej. "¿Quitar a Ana de la programación?" con el botón "Quitar").
  */
 export function ConfirmarEliminar({
     abierto,
     nombre,
+    titulo = `¿Eliminar ${nombre}?`,
+    verbo = { accion: 'Eliminar', procesando: 'Eliminando…' },
     url,
     consecuencia = 'Deja de verse en la plataforma. No se borra: queda en el historial, con quién y cuándo se eliminó.',
     campos,
@@ -166,7 +169,9 @@ export function ConfirmarEliminar({
     focoAlCerrar,
 }: {
     abierto: boolean;
-    nombre: string;
+    nombre?: string;
+    titulo?: string;
+    verbo?: { accion: string; procesando: string };
     url: string;
     consecuencia?: string;
     campos?: CamposEliminar;
@@ -205,7 +210,7 @@ export function ConfirmarEliminar({
                 }}
             >
                 <DialogHeader className="text-left">
-                    <DialogTitle className="text-lg font-extrabold">¿Eliminar {nombre}?</DialogTitle>
+                    <DialogTitle className="text-lg font-extrabold">{titulo}</DialogTitle>
                     <DialogDescription>{consecuencia}</DialogDescription>
                 </DialogHeader>
                 {campos?.render(datos, (clave, valor) => setDatos((d) => ({ ...d, [clave]: valor })), error)}
@@ -219,7 +224,7 @@ export function ConfirmarEliminar({
                         aria-disabled={procesando || !listo || undefined}
                         className="rounded-lg bg-[#c2352f] text-white hover:bg-[#a92c27] aria-disabled:opacity-70"
                     >
-                        {procesando ? 'Eliminando…' : 'Eliminar'}
+                        {procesando ? verbo.procesando : verbo.accion}
                     </Button>
                 </DialogFooter>
             </DialogContent>

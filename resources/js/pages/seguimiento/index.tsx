@@ -1,6 +1,8 @@
 import { ConfirmarEliminar } from '@/components/admin/acciones';
 import { CampoBusqueda, POCOS_PARA_FILTRAR } from '@/components/admin/filtros';
 import { claseTd, claseTh, DatosBloque, SinResultados, Tabla } from '@/components/admin/piezas';
+import { AvisoBorrador } from '@/components/aviso-borrador';
+import { BotonEnviar } from '@/components/boton-enviar';
 import { EstadoBadge as EstadoNivel, Segmentado } from '@/components/dashboard/piezas';
 import { Felicitacion, MessageCircle, MoreHorizontal, Pencil, ShieldAlert, Trash2 } from '@/components/iconos';
 import InputError from '@/components/input-error';
@@ -9,6 +11,7 @@ import { Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import { fmt, semaforo } from '@/lib/formato';
 import { cn } from '@/lib/utils';
@@ -288,7 +291,10 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
 
 function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccion: Props['tiposAccion'] }) {
     const puede = usePuede();
-    const form = useForm({ user_id: persona.id, informe_id: null as number | null, tipo: '', descripcion: '' });
+    const vacia = { user_id: persona.id, informe_id: null as number | null, tipo: '', descripcion: '' };
+    const form = useForm(vacia);
+    // Lo escrito sin guardar se recuerda por persona: la acción nueva y cada corrección, por separado
+    const borrador = useBorradorAlAbrir(`seguimiento-${persona.id}`, null, form);
     // La acción que se está corrigiendo: el mismo formulario se llena con ella
     const [corrigiendo, setCorrigiendo] = useState<AccionHistorial | null>(null);
     const [quitando, setQuitando] = useState<AccionHistorial | null>(null);
@@ -297,14 +303,23 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
     const corregir = (a: AccionHistorial) => {
         setCorrigiendo(a);
         form.clearErrors();
-        form.setData((d) => ({ ...d, tipo: a.tipo, descripcion: a.descripcion ?? '' }));
+        borrador.abrir(a.id, { ...vacia, tipo: a.tipo, descripcion: a.descripcion ?? '' });
         // El menú se cierra y el foco va a la opción marcada del formulario, que ahora muestra la acción
-        window.setTimeout(() => document.getElementById(`tipo-${a.tipo}`)?.focus(), 0);
+        window.setTimeout(() => document.querySelector<HTMLInputElement>('input[name="tipo"]:checked')?.focus(), 0);
+    };
+    // De vuelta a la acción nueva, con lo que se estaba escribiendo en ella (si había algo)
+    const aLaNueva = () => {
+        setCorrigiendo(null);
+        form.clearErrors();
+        borrador.abrir(null, vacia);
     };
     const terminar = () => {
-        setCorrigiendo(null);
-        form.reset('tipo', 'descripcion');
-        form.clearErrors();
+        borrador.limpiar();
+        aLaNueva();
+    };
+    const cancelar = () => {
+        borrador.descartar();
+        aLaNueva();
     };
 
     const enviar = (e: FormEvent) => {
@@ -337,6 +352,7 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                             <legend className="mb-1 text-sm font-semibold">
                                 {corrigiendo ? `Corregir la acción del ${fmt.fechaMedia(corrigiendo.fecha)}` : 'Registrar una acción'}
                             </legend>
+                            {borrador.recuperado && <AvisoBorrador onDescartar={borrador.descartar} className="mb-1 rounded-lg px-3 py-2" />}
                             <div className="grid gap-1.5 sm:grid-cols-2">
                                 {tiposAccion.map((t) => {
                                     const id = `tipo-${t.valor}`;
@@ -381,11 +397,11 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                             <InputError id="detalle-accion-error" message={form.errors.descripcion} />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                            <Button type="submit" disabled={form.processing} className="h-10 w-fit rounded-lg px-4 font-semibold">
-                                {form.processing ? 'Guardando…' : corrigiendo ? 'Guardar cambios' : 'Registrar acción'}
-                            </Button>
+                            <BotonEnviar procesando={form.processing} textoProcesando="Guardando…" className="h-10 w-fit rounded-lg px-4 font-semibold">
+                                {corrigiendo ? 'Guardar cambios' : 'Registrar acción'}
+                            </BotonEnviar>
                             {corrigiendo && (
-                                <Button type="button" variant="ghost" onClick={terminar} className="h-10 rounded-lg px-3 font-semibold">
+                                <Button type="button" variant="ghost" onClick={cancelar} className="h-10 rounded-lg px-3 font-semibold">
                                     Cancelar
                                 </Button>
                             )}

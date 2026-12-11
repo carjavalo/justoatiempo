@@ -1,3 +1,4 @@
+import { ConfirmarEliminar } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { Panel } from '@/components/dashboard/piezas';
 import { DialogoFormulario } from '@/components/dialogo-formulario';
@@ -25,10 +26,10 @@ import { NavegadorFecha } from '@/components/linea/navegador-fecha';
 import { type OpcionSelector, Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import { aFecha, fmt } from '@/lib/formato';
 import { propsCampo } from '@/lib/formularios';
@@ -358,7 +359,16 @@ export default function Programacion({
             )}
             {turnoDe && <DialogoTurno persona={turnoDe} logistica={linea.logistica} vehiculos={vehiculos} onCerrar={() => setTurnoDe(null)} />}
             {detalleDe && <DialogoAsistencia persona={detalleDe} estados={estados} onCerrar={() => setDetalleDe(null)} />}
-            {quitando && <Confirmar {...quitando} onCerrar={() => setQuitando(null)} />}
+            {quitando && (
+                <ConfirmarEliminar
+                    abierto
+                    titulo={quitando.titulo}
+                    consecuencia={quitando.texto}
+                    verbo={{ accion: 'Quitar', procesando: 'Quitando…' }}
+                    url={quitando.url}
+                    onCerrar={() => setQuitando(null)}
+                />
+            )}
         </MarcoLinea>
     );
 }
@@ -986,17 +996,26 @@ function DialogoLugar({
         vehiculos_requeridos: String(lugar?.vehiculos ?? ''),
         observaciones: lugar?.observaciones ?? '',
     });
+    // Uno nuevo se recuerda por día (y por el lugar, si se eligió en la lista del día vacío)
+    const borrador = useBorradorAlAbrir(`programacion-${linea.slug}`, lugar ? lugar.id : `nuevo-${fecha}-${elegido}`, form);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
         if (lugar) {
-            form.put(route('programacion.update', lugar.id), { preserveScroll: true, onSuccess: onCerrar });
+            form.put(route('programacion.update', lugar.id), {
+                preserveScroll: true,
+                onSuccess: () => {
+                    borrador.limpiar();
+                    onCerrar();
+                },
+            });
             return;
         }
         form.post(route('programacion.store', linea.slug), {
             preserveScroll: true,
             onSuccess: (pagina) => {
+                borrador.limpiar();
                 onCerrar();
                 const programado = (pagina.props.programaciones as Lugar[] | undefined)?.find((p) => p.clave === form.data.lugar);
                 if (programado) onProgramado?.(programado);
@@ -1012,6 +1031,7 @@ function DialogoLugar({
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar={lugar ? 'Guardar' : 'Programar y elegir personas'}
+            borrador={borrador}
         >
             {lugares && (
                 <Campo id="lugar" etiqueta="Dónde" requerido ayuda="La empresa, o una de sus sedes o sucursales." error={form.errors.lugar}>
@@ -1069,6 +1089,7 @@ function DialogoLugar({
 
 function DialogoPersonas({ lugar, otras, onCerrar }: { lugar: Lugar; otras: Candidato[]; onCerrar: () => void }) {
     const form = useForm<{ personas: number[]; hora_entrada: string; hora_salida: string }>({ personas: [], hora_entrada: '', hora_salida: '' });
+    const borrador = useBorradorAlAbrir('programacion-personas', lugar.id, form);
     const [buscar, setBuscar] = useState('');
     const coincide = useCallback(
         (c: Candidato) => {
@@ -1095,17 +1116,24 @@ function DialogoPersonas({ lugar, otras, onCerrar }: { lugar: Lugar; otras: Cand
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.post(route('programacion.personas.store', lugar.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.post(route('programacion.personas.store', lugar.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
         <DialogoFormulario
             titulo={`Agregar personas a ${lugar.lugar}`}
-            descripcion={`Primero, quienes trabajan aquí; también puedes programar a cualquiera de la línea.${faltan ? ` Faltan ${faltan} para completar las requeridas.` : ''}`}
+            descripcion={`Primero, quienes trabajan aquí; también puedes programar a cualquiera de la línea.${faltan ? ` ${faltan === 1 ? 'Falta 1' : `Faltan ${faltan}`} para completar las requeridas.` : ''}`}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar={form.data.personas.length > 1 ? `Agregar ${form.data.personas.length} personas` : 'Agregar'}
+            borrador={borrador}
             ancho="max-w-xl"
         >
             {total > 6 && (
@@ -1215,11 +1243,18 @@ function DialogoTurno({
         vehiculo_id: persona.vehiculoId ? String(persona.vehiculoId) : '',
         ruta: persona.ruta ?? '',
     });
+    const borrador = useBorradorAlAbrir('programacion-turno', persona.id, form);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.patch(route('programacion.personas.update', persona.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.patch(route('programacion.personas.update', persona.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
@@ -1230,6 +1265,7 @@ function DialogoTurno({
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar="Guardar"
+            borrador={borrador}
         >
             <div className="grid grid-cols-2 gap-4">
                 <Campo id="turno_entrada" etiqueta="Entrada" error={form.errors.hora_entrada}>
@@ -1280,11 +1316,19 @@ function DialogoTurno({
 
 function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; estados: Props['estados']; onCerrar: () => void }) {
     const form = useForm({ asistencia: persona.asistencia ?? '', hora_llegada: persona.llegada ?? '', observacion: persona.observacion ?? '' });
+    // El estado se marca afuera (y puede cambiar mientras tanto): solo se recuerdan la hora y la observación
+    const borrador = useBorradorAlAbrir('programacion-asistencia', persona.id, form, ['asistencia']);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.patch(route('programacion.asistencia', persona.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.patch(route('programacion.asistencia', persona.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
@@ -1295,6 +1339,7 @@ function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; e
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar="Guardar"
+            borrador={borrador}
         >
             {persona.asistencia === 'tarde' && (
                 <Campo id="hora_llegada" etiqueta="Hora de llegada" error={form.errors.hora_llegada}>
@@ -1330,6 +1375,7 @@ function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; e
 /** Pasa a una persona programada a otro lugar del mismo día, con su turno y su asistencia. */
 function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona; desde: Lugar; destinos: Lugar[]; onCerrar: () => void }) {
     const form = useForm<{ programacion_id: string }>({ programacion_id: '' });
+    const borrador = useBorradorAlAbrir('programacion-mover', persona.id, form);
     const opciones = destinos.map((d) => {
         const yaEsta = d.personas.some((x) => x.userId === persona.userId);
         return { valor: String(d.id), texto: d.lugar, detalle: yaEsta ? 'Ya está aquí' : undefined, deshabilitada: yaEsta };
@@ -1338,7 +1384,13 @@ function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.patch(route('programacion.personas.mover', persona.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.patch(route('programacion.personas.mover', persona.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
@@ -1349,6 +1401,7 @@ function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona
             onEnviar={enviar}
             procesando={form.processing}
             textoEnviar="Pasar"
+            borrador={borrador}
         >
             <Campo id="programacion_id" etiqueta="Pasa a" requerido error={form.errors.programacion_id}>
                 <Selector
@@ -1360,42 +1413,5 @@ function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona
                 />
             </Campo>
         </DialogoFormulario>
-    );
-}
-
-function Confirmar({ titulo, texto, url, onCerrar }: { titulo: string; texto: string; url: string; onCerrar: () => void }) {
-    const [procesando, setProcesando] = useState(false);
-
-    return (
-        <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-            <DialogContent className="max-w-md rounded-2xl">
-                <DialogHeader className="text-left">
-                    <DialogTitle className="text-lg font-extrabold">{titulo}</DialogTitle>
-                    <DialogDescription>{texto}</DialogDescription>
-                </DialogHeader>
-                <DialogFooter className="gap-2 sm:gap-0">
-                    <Button type="button" variant="outline" onClick={onCerrar} className="rounded-lg">
-                        Cancelar
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="destructive"
-                        disabled={procesando}
-                        className="rounded-lg"
-                        onClick={() =>
-                            router.delete(url, {
-                                preserveScroll: true,
-                                onStart: () => setProcesando(true),
-                                onFinish: () => setProcesando(false),
-                                onSuccess: onCerrar,
-                            })
-                        }
-                    >
-                        <Trash2 className="size-4" aria-hidden="true" />
-                        {procesando ? 'Quitando…' : 'Quitar'}
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
     );
 }

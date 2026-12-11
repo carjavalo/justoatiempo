@@ -3,11 +3,13 @@ import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { CheckCircle2 } from '@/components/iconos';
 import { FormEventHandler } from 'react';
 
+import { AvisoBorrador } from '@/components/aviso-borrador';
 import { BotonEnviar } from '@/components/boton-enviar';
 import InputError from '@/components/input-error';
 import { MensajeEstado } from '@/components/mensaje-estado';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import AppLayout from '@/layouts/app-layout';
 import SettingsLayout from '@/layouts/settings/layout';
 import { propsCampo, useFocoPrimerError } from '@/lib/formularios';
@@ -15,19 +17,22 @@ import { propsCampo, useFocoPrimerError } from '@/lib/formularios';
 export default function Profile({ mustVerifyEmail, status }: { mustVerifyEmail: boolean; status?: string }) {
     const { auth } = usePage<SharedData>().props;
 
-    const { data, setData, patch, errors, processing, recentlySuccessful } = useForm({
+    const form = useForm({
         nombres: auth.user.nombres ?? '',
         primer_apellido: auth.user.primer_apellido ?? '',
         segundo_apellido: auth.user.segundo_apellido ?? '',
         email: auth.user.email,
     });
+    const { data, setData, patch, errors, processing, recentlySuccessful } = form;
+    // Si se sale a otra parte sin guardar, lo escrito sigue aquí al volver
+    const borrador = useBorradorAlAbrir('perfil', auth.user.id, form);
 
     useFocoPrimerError(errors, ['nombres', 'primer_apellido', 'segundo_apellido', 'email']);
 
     const submit: FormEventHandler = (e) => {
         e.preventDefault();
         if (processing) return;
-        patch(route('profile.update'), { preserveScroll: true });
+        patch(route('profile.update'), { preserveScroll: true, onSuccess: () => borrador.limpiar(form.data) });
     };
 
     return (
@@ -36,6 +41,7 @@ export default function Profile({ mustVerifyEmail, status }: { mustVerifyEmail: 
 
             <SettingsLayout descripcion="Tus nombres, apellidos y el correo con el que ingresas a la plataforma.">
                 <form onSubmit={submit} className="space-y-6" noValidate>
+                    {borrador.recuperado && <AvisoBorrador onDescartar={borrador.descartar} className="rounded-lg px-3 py-2" />}
                     <div className="grid gap-2">
                         <Label htmlFor="nombres">
                             Nombres <span aria-hidden="true">*</span>

@@ -49,10 +49,28 @@ export function useBorrador<T extends object>(modulo: string, form: Formulario<T
             setRecuperado(false);
             if (inicial.current) form.setData(inicial.current);
         },
-        /** Ya se guardó: no queda nada por recuperar. */
-        limpiar() {
+        /**
+         * Ya se guardó: no queda nada por recuperar. Si el formulario sigue abierto, `guardado` es su nuevo punto de
+         * partida (lo que se escriba después se compara con eso).
+         */
+        limpiar(guardado?: T) {
             if (clave.current) borradores.delete(clave.current);
+            if (guardado) inicial.current = guardado;
             setRecuperado(false);
         },
     };
+}
+
+/**
+ * useBorrador para un formulario que aparece al abrirse (un diálogo, el detalle de una persona, el de un informe): al
+ * montarse recupera lo que se estaba escribiendo en ese registro (`id` null: uno nuevo).
+ */
+export function useBorradorAlAbrir<T extends object>(modulo: string, id: number | string | null, form: Formulario<T>, sinGuardar: (keyof T)[] = []) {
+    const borrador = useBorrador(modulo, form, sinGuardar);
+    useEffect(() => {
+        borrador.abrir(id, form.data);
+        // Solo al abrir: después, lo que se escribe se recuerda solo
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return borrador;
 }

@@ -1,6 +1,8 @@
 import { ConfirmarEliminar } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { claseTd, claseTh } from '@/components/admin/piezas';
+import { AvisoBorrador } from '@/components/aviso-borrador';
+import { BotonEnviar } from '@/components/boton-enviar';
 import { DialogoFormulario } from '@/components/dialogo-formulario';
 import { Cifra, Cifras } from '@/components/cargas/piezas';
 import { EscalaSemaforo, EstadoBadge as EstadoNivel, Panel } from '@/components/dashboard/piezas';
@@ -23,7 +25,7 @@ import { NavegadorFecha } from '@/components/linea/navegador-fecha';
 import { Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import { fmt, semaforo } from '@/lib/formato';
 import { propsCampo } from '@/lib/formularios';
@@ -646,15 +648,30 @@ function AccionRegistrada({ accion, editable }: { accion: Accion; editable: bool
 function DialogoModificarAccion({ accion, onCerrar }: { accion: Accion; onCerrar: () => void }) {
     const { tiposAccion } = usePage<{ tiposAccion: Props['tiposAccion'] }>().props;
     const form = useForm({ tipo: accion.tipo, descripcion: accion.descripcion ?? '' });
+    const borrador = useBorradorAlAbrir('informe-accion-corregir', accion.id, form);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
         if (form.processing) return;
-        form.put(route('seguimiento.actualizar', accion.id), { preserveScroll: true, onSuccess: onCerrar });
+        form.put(route('seguimiento.actualizar', accion.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
-        <DialogoFormulario titulo="Editar la acción" descripcion="Corrige el tipo o el detalle de lo que se registró." onCerrar={onCerrar} onEnviar={enviar} procesando={form.processing} textoEnviar="Guardar cambios">
+        <DialogoFormulario
+            titulo="Editar la acción"
+            descripcion="Corrige el tipo o el detalle de lo que se registró."
+            onCerrar={onCerrar}
+            onEnviar={enviar}
+            procesando={form.processing}
+            textoEnviar="Guardar cambios"
+            borrador={borrador}
+        >
             <Campo id="tipo-accion" etiqueta="Acción" requerido error={form.errors.tipo}>
                 <Selector {...propsCampo('tipo-accion', form.errors.tipo)} valor={form.data.tipo} onCambio={(v) => form.setData('tipo', v)} opciones={tiposAccion} />
             </Campo>
@@ -669,6 +686,8 @@ function ObservacionesInforme({ informe }: { informe: Informe }) {
     const puede = usePuede();
     const editable = informe.estado !== 'cerrado' && puede('informes.editar');
     const form = useForm({ observaciones: informe.observaciones ?? '' });
+    // Lo escrito sin guardar sigue aquí al volver al informe (otro día, otra página)
+    const borrador = useBorradorAlAbrir('informe-observaciones', informe.id, form);
 
     if (!editable) {
         return informe.observaciones ? (
@@ -678,17 +697,28 @@ function ObservacionesInforme({ informe }: { informe: Informe }) {
         ) : null;
     }
 
+    const id = `observaciones-${informe.id}`;
     const guardar = (e: FormEvent) => {
         e.preventDefault();
-        form.patch(route('informes.observaciones', informe.id), { preserveScroll: true });
+        if (form.processing) return;
+        form.patch(route('informes.observaciones', informe.id), {
+            preserveScroll: true,
+            // Lo guardado es el nuevo punto de partida: el botón se va hasta que se escriba otra cosa, y el foco
+            // (que estaba en él) vuelve al campo
+            onSuccess: () => {
+                borrador.limpiar(form.data);
+                form.setDefaults();
+                document.getElementById(id)?.focus();
+            },
+        });
     };
 
-    const id = `observaciones-${informe.id}`;
     return (
         <form onSubmit={guardar} className="grid gap-2 border-t px-5 py-4">
             <label htmlFor={id} className="text-sm font-semibold">
                 Observaciones del informe
             </label>
+            {borrador.recuperado && <AvisoBorrador onDescartar={borrador.descartar} className="rounded-lg px-3 py-2" />}
             <textarea
                 id={id}
                 rows={2}
@@ -700,9 +730,9 @@ function ObservacionesInforme({ informe }: { informe: Informe }) {
             />
             <InputError id={`${id}-error`} message={form.errors.observaciones} />
             {form.isDirty && (
-                <Button type="submit" variant="outline" className="h-8 w-fit rounded-lg text-xs" disabled={form.processing}>
-                    {form.processing ? 'Guardando…' : 'Guardar observaciones'}
-                </Button>
+                <BotonEnviar procesando={form.processing} textoProcesando="Guardando…" variant="outline" className="h-8 w-fit rounded-lg text-xs">
+                    Guardar observaciones
+                </BotonEnviar>
             )}
         </form>
     );
@@ -722,10 +752,18 @@ function DialogoAccion({
     onCerrar: () => void;
 }) {
     const form = useForm({ user_id: fila.auxiliarId, informe_id: informe.id, tipo: fila.sugerencia ?? '', descripcion: '' });
+    const borrador = useBorradorAlAbrir('informe-accion', fila.id, form);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
-        form.post(route('seguimiento.registrar'), { preserveScroll: true, onSuccess: onCerrar });
+        if (form.processing) return;
+        form.post(route('seguimiento.registrar'), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     const porQue =
@@ -740,136 +778,121 @@ function DialogoAccion({
                 : null;
 
     return (
-        <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-            <DialogContent className="max-w-lg rounded-2xl">
-                <form onSubmit={enviar} className="grid gap-5">
-                    <DialogHeader className="text-left">
-                        <DialogTitle className="text-lg font-extrabold">Acción para {fila.auxiliar}</DialogTitle>
-                        <DialogDescription>
-                            {[informe.sede, informe.sucursal].filter(Boolean).join(' · ')} · {fmt.numero(fila.realizadas)} de{' '}
-                            {fmt.numero(fila.asignadas)} entregas ({fmt.pct(fila.cumplimiento)}). {fila.novedades}.
-                        </DialogDescription>
-                    </DialogHeader>
+        <DialogoFormulario
+            titulo={`Acción para ${fila.auxiliar}`}
+            descripcion={`${[informe.sede, informe.sucursal].filter(Boolean).join(' · ')} · ${fmt.numero(fila.realizadas)} de ${fmt.numero(fila.asignadas)} entregas (${fmt.pct(fila.cumplimiento)}). ${fila.novedades}.`}
+            onCerrar={onCerrar}
+            onEnviar={enviar}
+            procesando={form.processing}
+            textoEnviar="Registrar acción"
+            borrador={borrador}
+        >
+            <fieldset className="grid gap-2" aria-describedby={form.errors.tipo ? 'tipo-error' : porQue ? 'tipo-sugerencia' : undefined}>
+                <legend className="mb-1 text-sm font-medium">
+                    Qué se hace <span aria-hidden="true">*</span>
+                </legend>
+                {porQue && (
+                    <p id="tipo-sugerencia" className="text-muted-foreground -mt-1 mb-1 text-xs">
+                        Sugerida por los umbrales de Parámetros: {porQue}
+                    </p>
+                )}
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                    {tiposAccion.map((t) => {
+                        const elegido = form.data.tipo === t.valor;
+                        const id = `tipo-${t.valor}`;
+                        return (
+                            <label
+                                key={t.valor}
+                                htmlFor={id}
+                                className={cn(
+                                    'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-ring/25 flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-[color,border-color,box-shadow] has-[:focus-visible]:ring-[3px]',
+                                    elegido ? 'border-primary bg-secondary font-semibold' : 'hover:bg-muted/60',
+                                )}
+                            >
+                                <input
+                                    id={id}
+                                    type="radio"
+                                    name="tipo"
+                                    value={t.valor}
+                                    checked={elegido}
+                                    onChange={() => form.setData('tipo', t.valor)}
+                                    className="accent-primary size-4 shrink-0 outline-hidden"
+                                />
+                                <span className="flex-1">{t.texto}</span>
+                                {fila.sugerencia === t.valor && (
+                                    <span className="bg-brand-coral-soft text-brand-coral-ink rounded-full px-1.5 py-0.5 text-[0.65rem] font-bold">
+                                        Sugerida
+                                    </span>
+                                )}
+                            </label>
+                        );
+                    })}
+                </div>
+                <InputError id="tipo-error" message={form.errors.tipo} />
+            </fieldset>
 
-                    <fieldset className="grid gap-2" aria-describedby={form.errors.tipo ? 'tipo-error' : porQue ? 'tipo-sugerencia' : undefined}>
-                        <legend className="mb-1 text-sm font-medium">
-                            Qué se hace <span aria-hidden="true">*</span>
-                        </legend>
-                        {porQue && (
-                            <p id="tipo-sugerencia" className="text-muted-foreground -mt-1 mb-1 text-xs">
-                                Sugerida por los umbrales de Parámetros: {porQue}
-                            </p>
-                        )}
-                        <div className="grid gap-1.5 sm:grid-cols-2">
-                            {tiposAccion.map((t) => {
-                                const elegido = form.data.tipo === t.valor;
-                                const id = `tipo-${t.valor}`;
-                                return (
-                                    <label
-                                        key={t.valor}
-                                        htmlFor={id}
-                                        className={cn(
-                                            'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-ring/25 flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-[color,border-color,box-shadow] has-[:focus-visible]:ring-[3px]',
-                                            elegido ? 'border-primary bg-secondary font-semibold' : 'hover:bg-muted/60',
-                                        )}
-                                    >
-                                        <input
-                                            id={id}
-                                            type="radio"
-                                            name="tipo"
-                                            value={t.valor}
-                                            checked={elegido}
-                                            onChange={() => form.setData('tipo', t.valor)}
-                                            className="accent-primary size-4 shrink-0 outline-hidden"
-                                        />
-                                        <span className="flex-1">{t.texto}</span>
-                                        {fila.sugerencia === t.valor && (
-                                            <span className="bg-brand-coral-soft text-brand-coral-ink rounded-full px-1.5 py-0.5 text-[0.65rem] font-bold">
-                                                Sugerida
-                                            </span>
-                                        )}
-                                    </label>
-                                );
-                            })}
-                        </div>
-                        <InputError id="tipo-error" message={form.errors.tipo} />
-                    </fieldset>
-
-                    <div className="grid gap-1.5">
-                        <label htmlFor="descripcion-accion" className="text-sm font-medium">
-                            Detalle
-                        </label>
-                        <textarea
-                            id="descripcion-accion"
-                            rows={3}
-                            maxLength={500}
-                            placeholder="Ej.: Se le recuerda tomar la foto de la fachada y de la remesa firmada."
-                            value={form.data.descripcion}
-                            onChange={(e) => form.setData('descripcion', e.target.value)}
-                            aria-describedby={form.errors.descripcion ? 'descripcion-accion-error' : undefined}
-                            className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/25 w-full rounded-lg border px-3 py-2 text-sm leading-relaxed transition-[color,border-color,box-shadow] focus-visible:ring-[3px] focus-visible:outline-hidden"
-                        />
-                        <InputError id="descripcion-accion-error" message={form.errors.descripcion} />
-                    </div>
-
-                    <DialogFooter className="gap-2 sm:gap-0">
-                        <Button type="button" variant="outline" onClick={onCerrar} className="rounded-lg">
-                            Cancelar
-                        </Button>
-                        <Button type="submit" disabled={form.processing} className="rounded-lg">
-                            {form.processing ? 'Registrando…' : 'Registrar acción'}
-                        </Button>
-                    </DialogFooter>
-                </form>
-            </DialogContent>
-        </Dialog>
+            <div className="grid gap-1.5">
+                <label htmlFor="descripcion-accion" className="text-sm font-medium">
+                    Detalle
+                </label>
+                <textarea
+                    id="descripcion-accion"
+                    rows={3}
+                    maxLength={500}
+                    placeholder="Ej.: Se le recuerda tomar la foto de la fachada y de la remesa firmada."
+                    value={form.data.descripcion}
+                    onChange={(e) => form.setData('descripcion', e.target.value)}
+                    aria-describedby={form.errors.descripcion ? 'descripcion-accion-error' : undefined}
+                    className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/25 w-full rounded-lg border px-3 py-2 text-sm leading-relaxed transition-[color,border-color,box-shadow] focus-visible:ring-[3px] focus-visible:outline-hidden"
+                />
+                <InputError id="descripcion-accion-error" message={form.errors.descripcion} />
+            </div>
+        </DialogoFormulario>
     );
 }
 
 function DialogoObservacion({ fila, onCerrar }: { fila: Fila; onCerrar: () => void }) {
     const form = useForm({ observacion: fila.observacion ?? '' });
+    const borrador = useBorradorAlAbrir('informe-observacion', fila.id, form);
 
     const enviar = (e: FormEvent) => {
         e.preventDefault();
-        form.patch(route('informes.observacion', fila.id), { preserveScroll: true, onSuccess: onCerrar });
+        if (form.processing) return;
+        form.patch(route('informes.observacion', fila.id), {
+            preserveScroll: true,
+            onSuccess: () => {
+                borrador.limpiar();
+                onCerrar();
+            },
+        });
     };
 
     return (
-        <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-            <DialogContent className="max-w-lg rounded-2xl">
-                <form onSubmit={enviar} className="grid gap-4">
-                    <DialogHeader className="text-left">
-                        <DialogTitle className="text-lg font-extrabold">Observación sobre {fila.auxiliar}</DialogTitle>
-                        <DialogDescription>
-                            Se suma a las novedades de su fila en el informe y en el Excel. Se conserva aunque el informe se recalcule.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <div className="grid gap-1.5">
-                        <label htmlFor="observacion-fila" className="text-sm font-medium">
-                            Observación
-                        </label>
-                        <textarea
-                            id="observacion-fila"
-                            rows={3}
-                            maxLength={500}
-                            autoFocus
-                            value={form.data.observacion}
-                            onChange={(e) => form.setData('observacion', e.target.value)}
-                            aria-describedby={form.errors.observacion ? 'observacion-fila-error' : undefined}
-                            className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/25 w-full rounded-lg border px-3 py-2 text-sm leading-relaxed transition-[color,border-color,box-shadow] focus-visible:ring-[3px] focus-visible:outline-hidden"
-                        />
-                        <InputError id="observacion-fila-error" message={form.errors.observacion} />
-                    </div>
-                    <DialogFooter className="gap-2 sm:gap-0">
-                        <Button type="button" variant="outline" onClick={onCerrar} className="rounded-lg">
-                            Cancelar
-                        </Button>
-                        <Button type="submit" disabled={form.processing} className="rounded-lg">
-                            {form.processing ? 'Guardando…' : 'Guardar'}
-                        </Button>
-                    </DialogFooter>
-                </form>
-            </DialogContent>
-        </Dialog>
+        <DialogoFormulario
+            titulo={`Observación sobre ${fila.auxiliar}`}
+            descripcion="Se suma a las novedades de su fila en el informe y en el Excel. Se conserva aunque el informe se recalcule."
+            onCerrar={onCerrar}
+            onEnviar={enviar}
+            procesando={form.processing}
+            textoEnviar="Guardar"
+            borrador={borrador}
+        >
+            <div className="grid gap-1.5">
+                <label htmlFor="observacion-fila" className="text-sm font-medium">
+                    Observación
+                </label>
+                <textarea
+                    id="observacion-fila"
+                    rows={3}
+                    maxLength={500}
+                    autoFocus
+                    value={form.data.observacion}
+                    onChange={(e) => form.setData('observacion', e.target.value)}
+                    aria-describedby={form.errors.observacion ? 'observacion-fila-error' : undefined}
+                    className="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/25 w-full rounded-lg border px-3 py-2 text-sm leading-relaxed transition-[color,border-color,box-shadow] focus-visible:ring-[3px] focus-visible:outline-hidden"
+                />
+                <InputError id="observacion-fila-error" message={form.errors.observacion} />
+            </div>
+        </DialogoFormulario>
     );
 }
