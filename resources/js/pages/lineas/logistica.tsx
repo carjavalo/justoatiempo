@@ -11,6 +11,7 @@ import { MarcoLinea, useYaEnPantalla } from '@/components/linea/marco-linea';
 import { RangoFechas } from '@/components/rango-fechas';
 import { Selector } from '@/components/selector';
 import { usePuede } from '@/hooks/use-puede';
+import { opcionesSede } from '@/lib/formato';
 import { cn } from '@/lib/utils';
 import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
@@ -87,8 +88,6 @@ export default function TableroLogistica(props: Props) {
     const verPorSede = gerencial && porSede.length > 1;
     // Sin órdenes auditadas no hay protocolo que desglosar: la tarjeta POD ya lo dice
     const verProtocolo = protocolo.auditadas > 0;
-    // Si la línea tiene sedes de varias empresas, cada opción dice de cuál es
-    const variasEmpresas = new Set(sedes.map((s) => s.empresa)).size > 1;
     const periodo = `Del ${fechaDia(filtros.desde)} al ${fechaDia(filtros.hasta)}`;
 
     return (
@@ -152,13 +151,7 @@ export default function TableroLogistica(props: Props) {
                                     valor={filtros.sede ? String(filtros.sede) : ''}
                                     onCambio={(v) => filtrar({ sede: v ? Number(v) : null })}
                                     className="bg-card h-9 text-xs font-semibold"
-                                    opciones={[
-                                        { valor: '', texto: 'Todas las sedes' },
-                                        ...sedes.map((s) => ({
-                                            valor: String(s.id),
-                                            texto: variasEmpresas && s.empresa ? `${s.nombre} (${s.empresa})` : s.nombre,
-                                        })),
-                                    ]}
+                                    opciones={[{ valor: '', texto: 'Todas las sedes' }, ...opcionesSede(sedes)]}
                                 />
                             </div>
                         )}

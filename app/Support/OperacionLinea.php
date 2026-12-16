@@ -6,6 +6,7 @@ use App\Models\Asignacion;
 use App\Models\Empresa;
 use App\Models\LineaServicio;
 use App\Models\User;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -129,9 +130,7 @@ final class OperacionLinea
             ->with('empresa:id,nombre', 'sede:id,nombre', 'sucursal:id,nombre')
             ->orderBy('fecha_inicio')
             ->get()
-            ->filter(fn (Asignacion $a) => $a->empresa_id === null || $this->incluye($a->empresa_id, $a->sede_id, $a->sucursal_id)
-                // Una asignación a toda la empresa o la sede también cuenta si se ve alguno de sus lugares
-                || $this->lugares()->contains(fn ($l) => $l['empresa_id'] === $a->empresa_id && ($a->sede_id === null || $l['sede_id'] === $a->sede_id)));
+            ->filter(fn (Asignacion $a) => $this->tocaAsignacion($a));
 
         $personas = User::whereIn('id', $asignaciones->pluck('user_id')->unique())->orderBy('name')->get(['id', 'name', 'cedula', 'cargo']);
 
@@ -139,6 +138,33 @@ final class OperacionLinea
             'persona' => $u,
             'asignadaEn' => $asignaciones->where('user_id', $u->id)->map(fn (Asignacion $a) => $a->lugar())->unique()->implode(' / '),
         ])->values();
+    }
+
+    /**
+     * Si una asignación de la línea toca lo que ve: es de toda la línea, está en uno de sus lugares, o es de toda la
+     * empresa o toda la sede que contiene alguno de ellos (quien está en toda la sede también trabaja en su sucursal;
+     * quien está en una sucursal no trabaja en la vecina). La misma regla de Asignacion::scopeCubrenSucursal. Es la
+     * regla de la operación diaria: programación y novedades ofrecen a las mismas personas. Solo para operar el día:
+     * para editar o terminar asignaciones rige el alcance exacto.
+     */
+    public function tocaAsignacion(Asignacion $a): bool
+    {
+        return $a->empresa_id === null || $this->incluye($a->empresa_id, $a->sede_id, $a->sucursal_id)
+            || $this->lugares()->contains(fn ($l) => $l['empresa_id'] === $a->empresa_id
+                && ($a->sede_id === null || ($l['sede_id'] === $a->sede_id && $a->sucursal_id === null)));
+    }
+
+    /**
+     * Las claves de los lugares que ve donde cubre una asignación: el suyo y los que contiene (toda la empresa cubre sus
+     * sedes y sucursales), y también la empresa o la sede que la contienen.
+     *
+     * @return list<string>
+     */
+    public function lugaresDe(Asignacion $a): array
+    {
+        return $this->lugares()->filter(fn ($l) => $a->empresa_id === null || ($a->empresa_id === $l['empresa_id']
+            && ($l['sede_id'] === null || $a->sede_id === null || $a->sede_id === $l['sede_id'])
+            && ($l['sucursal_id'] === null || $a->sucursal_id === null || $a->sucursal_id === $l['sucursal_id'])))->pluck('clave')->values()->all();
     }
 
     /**
@@ -160,5 +186,79 @@ final class OperacionLinea
         return User::whereIn('id', $asignadas)->where('activo', true)
             ->orderBy('name')
             ->get(['id', 'name', 'cedula', 'cargo']);
+    }
+
+    /**
+     * El cargo de cada persona en un lugar de la línea (User::cargoEn: el de su asignación de la línea que lo cubre, la
+     * más precisa, o si no tiene uno propio allí, el suyo), para las listas de la operación. Sus asignaciones vigentes de
+     * la línea y su rol se cargan de una vez, con lo que User::vigentes() necesita: sin una consulta por fila.
+     *
+     * @param  iterable<int|null>  $personas
+     * @return Closure(int|null, int|null=, int|null=, int|null=): (string|null) persona, empresa, sede y sucursal
+     */
+    public static function cargos(LineaServicio $linea, iterable $personas): Closure
+    {
+        $usuarios = User::withTrashed()
+            ->whereIn('id', collect($personas)->filter()->unique()->values())
+            ->with(['rolUsuario:id,nombre', ...User::CON_VIGENTES])
+            ->get(['id', 'cargo', 'rol', 'rol_id'])
+            ->keyBy('id');
+
+        // Con la línea: el cargo que tiene en otra línea en el mismo lugar no es el de aquí
+        return fn (?int $persona, ?int $empresa = null, ?int $sede = null, ?int $sucursal = null): ?string => $persona === null
+            ? null
+            : $usuarios->get($persona)?->cargoEn($empresa, $sede, $sucursal, $linea);
+    }
+
+    /** Lo que acompaña el nombre de una persona en las listas: "Conductor · C.C. 1001" (lo que haya de los dos). */
+    public static function detalle(?string $cargo, ?string $cedula): string
+    {
+        return implode(' · ', array_filter([$cargo, $cedula ? "C.C. {$cedula}" : null], fn ($parte) => filled($parte)));
+    }
+
+    /**
+     * Si en esta línea ve solo lo suyo (su jornada, sus entregas, sus acciones), como un auxiliar: su rol solo ve lo
+     * suyo, o ve lo de su asignación y en esta línea solo trabaja (ninguna de sus asignaciones de la línea gestiona; p.
+     * ej. coordina aseo en Ditransa y es conductor de logística en otra empresa). Sin esta regla su tablero y su día en
+     * esa línea saldrían vacíos (allí no gestiona nada), en vez de su propio desempeño. Si su rol ve todas las líneas,
+     * en esa línea ve lo de donde gestiona en las demás (User::alcanceEn): ahí no es un auxiliar, como en Informes y
+     * Seguimiento. La usan los tableros de las líneas y su día (DashboardController, LineaController, DiaLogistica y
+     * DiaLinea).
+     */
+    public static function soloLoSuyoEn(User $user, LineaServicio $linea): bool
+    {
+        if ($user->soloLoSuyo()) {
+            return true;
+        }
+        if ($user->alcance() !== Permisos::ALCANCE_ASIGNACION) {
+            return false;
+        }
+        $deLaLinea = self::asignacionesEn($user, $linea);
+
+        return $deLaLinea->isNotEmpty() && ! $deLaLinea->contains(fn (Asignacion $a) => $a->gestionaAqui())
+            && $user->alcanceEn($linea)->vacio();
+    }
+
+    /**
+     * Lo que ubica el desempeño de quien ve solo lo suyo en la línea (soloLoSuyoEn): las empresas donde trabaja en ella,
+     * sin fijar sede ni sucursal (sus entregas en cualquier parte de ellas son suyas). Cuentan también las asignaciones
+     * donde solo trabaja, que User::alcanceEn deja fuera a quien ve lo de su asignación.
+     */
+    public static function alcanceDeLoSuyo(User $user, LineaServicio $linea): Alcance
+    {
+        if ($user->soloLoSuyo()) {
+            return $user->alcanceEn($linea)->soloEmpresas();
+        }
+        $deLaLinea = self::asignacionesEn($user, $linea);
+
+        return $deLaLinea->contains(fn (Asignacion $a) => $a->empresa_id === null)
+            ? Alcance::todo()
+            : Alcance::lugares($deLaLinea->map(fn (Asignacion $a) => ['empresa' => $a->empresa_id, 'sede' => null, 'sucursal' => null]));
+    }
+
+    /** @return Collection<int, Asignacion> Sus asignaciones vigentes en la línea (gestione o solo trabaje en ellas). */
+    private static function asignacionesEn(User $user, LineaServicio $linea): Collection
+    {
+        return $user->vigentes()->filter(fn (Asignacion $a) => $a->lineas->contains('id', $linea->id))->values();
     }
 }

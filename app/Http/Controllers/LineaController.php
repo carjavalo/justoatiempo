@@ -34,9 +34,12 @@ class LineaController extends Controller
             return app(DashboardController::class)->mostrar($request, $linea);
         }
 
-        // Lo que ve en esta línea: todas sus empresas o las de sus asignaciones
+        // Lo que ve en esta línea: todas sus empresas o las de sus asignaciones. Quien en ella ve solo lo suyo (el
+        // auxiliar, o quien allí solo trabaja) ve las empresas donde trabaja, no un tablero vacío (como en logística)
         $op = OperacionLinea::para($user, $linea, 'tablero.ver');
-        $alcance = $op->alcance;
+        $dia = new DiaLinea($user, $op);
+        $soloLoSuyo = $dia->soloLoSuyo();
+        $alcance = $soloLoSuyo ? OperacionLinea::alcanceDeLoSuyo($user, $linea) : $op->alcance;
         $empresas = $linea->empresas()
             ->when(! $alcance->todo, fn ($q) => $q->whereIn('empresas.id', $alcance->empresas()))
             ->withCount([
@@ -59,9 +62,9 @@ class LineaController extends Controller
             ->selectRaw('asignaciones.empresa_id, count(distinct users.id) as total')->groupBy('asignaciones.empresa_id')
             ->toBase()->pluck('total', 'empresa_id');
 
-        $dia = new DiaLinea($user, $op);
         $novedades = $dia->novedades();
-        $primerosPasos = $this->primerosPasos($user, $op, $empresas->where('activo', true)->count(), (int) $personal->sum('total'));
+        // La guía para poner a andar la línea es de quien la opera: quien ve solo lo suyo no la programa
+        $primerosPasos = $soloLoSuyo ? null : $this->primerosPasos($user, $op, $empresas->where('activo', true)->count(), (int) $personal->sum('total'));
 
         return Inertia::render('lineas/linea', [
             'linea' => ['id' => $linea->id, 'slug' => $linea->slug, 'nombre' => $linea->nombre, 'icono' => $linea->icono],
@@ -75,11 +78,13 @@ class LineaController extends Controller
             ]),
             'personal' => $personal->map(fn ($p) => ['rol' => $p->rol, 'total' => (int) $p->total]),
             // La lista de personas de la línea, si su rol abre los usuarios
-            'puedeUsuarios' => $user->puede('usuarios.ver'),
+            // La lista de personas de la línea, si su rol abre los usuarios y gestiona en ella (quien allí solo trabaja
+            // no la filtra: Usuarios ignora el filtro de una línea que no gestiona)
+            'puedeUsuarios' => $user->puede('usuarios.ver') && ! $soloLoSuyo,
             'primerosPasos' => $primerosPasos,
             'hoy' => $dia->hoy(),
-            // Sin programación nunca no hay días que mostrar
-            'cobertura' => ! $primerosPasos && $user->puedeEnLinea('programacion.ver', $linea) ? $this->cobertura($op) : [],
+            // Sin programación nunca no hay días que mostrar; la de los demás no es de quien ve solo lo suyo
+            'cobertura' => ! $primerosPasos && ! $soloLoSuyo && $user->puedeEnLinea('programacion.ver', $linea) ? $this->cobertura($op) : [],
             'novedades' => $novedades === null ? null : [...$novedades, 'recientes' => $novedades['sinCerrar'] ? $this->recientes($dia) : []],
             'misTurnos' => $this->misTurnos($user, $linea),
         ]);

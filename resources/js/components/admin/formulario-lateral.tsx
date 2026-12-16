@@ -1,3 +1,4 @@
+import { elementoEnfocado, enfocarPrimero, recordarRetorno, type RetornoFoco } from '@/components/admin/acciones';
 import { AvisoBorrador } from '@/components/aviso-borrador';
 import { BotonEnviar } from '@/components/boton-enviar';
 import { ArrowLeft } from '@/components/iconos';
@@ -14,7 +15,7 @@ interface Props {
     onEnviar: () => void;
     procesando: boolean;
     textoEnviar: string;
-    /** Elemento que recibe el foco al cerrar (p. ej. el botón de acciones de la fila editada). */
+    /** Elemento que recibe el foco al cerrar (p. ej. el botón Editar de la fila editada). */
     focoAlCerrar?: HTMLElement | null;
     /** Si abrió con lo que se había escrito antes (useBorrador) y cómo empezar de nuevo. */
     recuperado?: boolean;
@@ -42,14 +43,10 @@ export function FormularioLateral({
     ancho = 'normal',
     children,
 }: Props) {
-    // Radix devuelve el foco a su "trigger"; aquí el panel se abre por código, así que se recuerda
-    // quién tenía el foco al abrir (p. ej. "Nuevo usuario") para devolvérselo al cerrar
-    const previo = useRef<HTMLElement | null>(null);
-    const estabaAbierto = useRef(false);
-    if (abierto && !estabaAbierto.current && typeof document !== 'undefined') {
-        previo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    }
-    estabaAbierto.current = abierto;
+    // Radix devuelve el foco a su "trigger"; aquí el panel se abre por código, así que al abrir se recuerda el origen
+    // (el botón Editar de la fila, o quien tenía el foco, p. ej. "Nuevo usuario") y, por si al guardar su fila sale de
+    // la lista (ya no cumple el filtro, cambió de grupo), la fila vecina
+    const retorno = useRef<RetornoFoco | null>(null);
 
     const enviar: FormEventHandler = (e) => {
         e.preventDefault();
@@ -61,10 +58,12 @@ export function FormularioLateral({
             <SheetContent
                 side="right"
                 className={cn('flex w-full flex-col gap-0 p-0', ancho === 'amplio' ? 'sm:max-w-2xl' : 'sm:max-w-lg')}
+                onOpenAutoFocus={() => {
+                    retorno.current = recordarRetorno(focoAlCerrar ?? elementoEnfocado());
+                }}
                 onCloseAutoFocus={(e) => {
                     e.preventDefault();
-                    const destino = [focoAlCerrar, previo.current, document.getElementById('contenido')].find((el) => el?.isConnected);
-                    destino?.focus();
+                    enfocarPrimero(focoAlCerrar, retorno.current?.origen, retorno.current?.vecina, retorno.current?.lista);
                 }}
             >
                 <SheetHeader className="border-b px-6 pt-6 pb-5 text-left">

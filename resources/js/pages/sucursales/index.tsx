@@ -1,4 +1,4 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { BarraFiltros, CampoBusqueda, FiltroLista, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
@@ -13,6 +13,9 @@ import {
     EncabezadoModulo,
     EstadoBadge,
     EstadoVacio,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
     Paginacion,
     SinResultados,
     Tabla,
@@ -128,10 +131,14 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('sucursales.update', editando.id), opciones);
         else form.post(route('sucursales.store'), opciones);
     };
@@ -176,8 +183,9 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
             href={puede('usuarios.ver') ? route('usuarios.index', { sucursal: s.id }) : undefined}
         />
     );
-    const accionesDe = (s: FilaSucursal) => (
+    const accionesDe = (s: FilaSucursal, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={`la sucursal ${s.nombre}`}
             activo={s.activo}
             urlEstado={puede('sucursales.estado') ? route('sucursales.estado', s.id) : undefined}
@@ -264,7 +272,7 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
                             <>
                                 {/* Desde 1024 px, la tabla con un grupo por sede; debajo, los mismos grupos en bloques */}
                                 <div className="hidden lg:block">
-                                    <Tabla titulo="Sucursales por sede" minimo="min-w-[680px]" columnas={['44%', '30%', '18%', '3.5rem']}>
+                                    <Tabla titulo="Sucursales por sede" minimo="min-w-[780px]" columnas={['39%', '26%', '16%', ANCHO_ACCIONES]}>
                                         <thead className="text-muted-foreground border-b">
                                             <tr>
                                                 <th scope="col" className={claseTh}>
@@ -276,7 +284,7 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
                                                 <th scope="col" className={claseTh}>
                                                     Usuarios
                                                 </th>
-                                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                                <th scope="col" className={claseTh}>
                                                     <span className="sr-only">Acciones</span>
                                                 </th>
                                             </tr>
@@ -285,23 +293,20 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
                                             <tbody key={g.clave} className={cn('divide-y', i > 0 && 'border-t')}>
                                                 <EncabezadoGrupo columnas={4}>{tituloGrupo(g.filas[0])}</EncabezadoGrupo>
                                                 {g.filas.map((s) => (
-                                                    <tr
-                                                        key={s.id}
-                                                        className={cn('hover:bg-muted/40 transition-colors', !s.activo && 'text-muted-foreground')}
-                                                    >
+                                                    <FilaTabla key={s.id} activo={s.activo}>
                                                         <th scope="row" className={cn(claseTd, 'font-normal')}>
                                                             {sucursalDe(s)}
                                                         </th>
                                                         <td className={claseTd}>{ciudadDe(s)}</td>
                                                         <td className={claseTd}>{usuariosDe(s)}</td>
-                                                        <td className={cn(claseTd, 'text-right')}>{accionesDe(s)}</td>
-                                                    </tr>
+                                                        <td className={claseTd}>{accionesDe(s)}</td>
+                                                    </FilaTabla>
                                                 ))}
                                             </tbody>
                                         ))}
                                     </Tabla>
                                 </div>
-                                <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden">
+                                <ListaBloques titulo="Sucursales por sede" agrupada>
                                     {grupos.map((g, i) => (
                                         <section key={g.clave} aria-labelledby={`sede-${g.clave}`} className={cn(i > 0 && 'border-t')}>
                                             <h2 id={`sede-${g.clave}`} className="bg-muted/50 border-b px-4 py-2.5 text-sm font-semibold sm:px-5">
@@ -309,26 +314,21 @@ export default function Sucursales({ sucursales, total, filtros, sedes }: Props)
                                             </h2>
                                             <ul role="list" className="divide-y">
                                                 {g.filas.map((s) => (
-                                                    <li
-                                                        key={s.id}
-                                                        className={cn('grid gap-3 px-4 py-4 sm:px-5', !s.activo && 'text-muted-foreground')}
-                                                    >
-                                                        <div className="flex items-start justify-between gap-2">
-                                                            <div className="min-w-0 flex-1">{sucursalDe(s)}</div>
-                                                            <div className="-mt-1 -mr-1">{accionesDe(s)}</div>
-                                                        </div>
+                                                    <FilaBloque key={s.id} activo={s.activo}>
+                                                        {sucursalDe(s)}
                                                         <DatosBloque
                                                             datos={[
                                                                 ['Ciudad', ciudadDe(s)],
                                                                 ['Usuarios', usuariosDe(s)],
                                                             ]}
                                                         />
-                                                    </li>
+                                                        {accionesDe(s, 'pie')}
+                                                    </FilaBloque>
                                                 ))}
                                             </ul>
                                         </section>
                                     ))}
-                                </div>
+                                </ListaBloques>
                             </>
                         )}
 

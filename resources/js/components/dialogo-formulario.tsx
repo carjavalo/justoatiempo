@@ -20,6 +20,11 @@ interface Props {
     borrador?: { recuperado: boolean; descartar: () => void };
     /** Ancho máximo del diálogo (clase de Tailwind). */
     ancho?: string;
+    /**
+     * El botón que lo abrió (p. ej. `e.currentTarget` de "Editar"): recibe el foco al cerrar. Sin él, vuelve al que
+     * tenía el foco al abrir (ver components/ui/dialog.tsx).
+     */
+    focoAlCerrar?: HTMLElement | null;
     children: ReactNode;
 }
 
@@ -27,10 +32,21 @@ interface Props {
  * Diálogo con un formulario corto: título, descripción, sus campos y los botones para volver (o cancelar) y enviar.
  * El formulario debe ignorar el envío mientras `procesando`: el botón queda aria-disabled para no soltar el foco.
  */
-export function DialogoFormulario({ titulo, descripcion, onCerrar, onEnviar, procesando, textoEnviar, borrador, ancho = 'max-w-lg', children }: Props) {
+export function DialogoFormulario({
+    titulo,
+    descripcion,
+    onCerrar,
+    onEnviar,
+    procesando,
+    textoEnviar,
+    borrador,
+    ancho = 'max-w-lg',
+    focoAlCerrar,
+    children,
+}: Props) {
     return (
         <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-            <DialogContent className={cn('max-h-[92vh] overflow-y-auto rounded-2xl', ancho)}>
+            <DialogContent className={cn('max-h-[92vh] overflow-y-auto rounded-2xl', ancho)} focoAlCerrar={focoAlCerrar}>
                 <form onSubmit={onEnviar} noValidate className="grid gap-4">
                     <DialogHeader className="text-left">
                         <DialogTitle className="text-lg font-extrabold">{titulo}</DialogTitle>

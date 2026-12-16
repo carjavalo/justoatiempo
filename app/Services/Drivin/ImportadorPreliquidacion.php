@@ -6,10 +6,13 @@ use App\Enums\EstadoCarga;
 use App\Models\Bitacora;
 use App\Models\Carga;
 use App\Models\InformeDiario;
+use App\Models\LineaServicio;
 use App\Models\Orden;
 use App\Models\Parametro;
+use App\Models\User;
 use App\Models\Vehiculo;
 use App\Services\ConsolidadorInforme;
+use App\Support\Alcance;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -26,15 +29,22 @@ class ImportadorPreliquidacion
         private ConsolidadorInforme $consolidador,
     ) {}
 
-    /** Lectura + análisis de una carga en revisión (no escribe nada). */
-    public function analizar(Carga $carga): array
+    /**
+     * Lectura + análisis de una carga en revisión (no escribe nada), con la operación de la carga y lo que ve quien la
+     * revisa (sin persona, como quien ve todo: comandos y pruebas).
+     */
+    public function analizar(Carga $carga, ?User $quien = null): array
     {
         $lectura = $this->lector->leer(Storage::disk('local')->path($carga->archivo_path), $carga->hoja);
 
         // Primera vez: se detecta el mapeo, partiendo del último que confirmó el usuario
         $mapeo = $carga->mapeo_columnas ?? $this->mapeoSugerido($lectura['encabezados']);
 
-        $analisis = $this->analizador->analizar($lectura, $mapeo, $carga->opciones ?? []);
+        $analisis = $this->analizador->analizar($lectura, $mapeo, $carga->opciones ?? [], [
+            'operacion' => $carga->operacionElegida(),
+            'alcance' => $quien?->alcanceEn(LineaServicio::logistica()) ?? Alcance::todo(),
+            'agregaVehiculos' => $this->agregaVehiculos($quien),
+        ]);
 
         return ['lectura' => $lectura, 'mapeo' => $mapeo, 'analisis' => $analisis];
     }
@@ -44,14 +54,15 @@ class ImportadorPreliquidacion
      *
      * @return array{ordenes: int, informes: list<int>}
      */
-    public function importar(Carga $carga): array
+    public function importar(Carga $carga, ?User $quien = null): array
     {
         if ($carga->estado !== EstadoCarga::EnRevision) {
             throw new RuntimeException('Esta carga ya fue procesada.');
         }
 
+        $quien ??= auth()->user();
         $inicio = hrtime(true);
-        ['lectura' => $lectura, 'mapeo' => $mapeo, 'analisis' => $a] = $this->analizar($carga);
+        ['lectura' => $lectura, 'mapeo' => $mapeo, 'analisis' => $a] = $this->analizar($carga, $quien);
 
         if ($a['columnasFaltantes'] !== []) {
             throw new RuntimeException('Faltan columnas obligatorias en el mapeo.');
@@ -60,12 +71,14 @@ class ImportadorPreliquidacion
             throw new RuntimeException('El archivo no tiene órdenes válidas para importar.');
         }
 
-        return DB::transaction(function () use ($carga, $lectura, $mapeo, $a, $inicio) {
+        return DB::transaction(function () use ($carga, $lectura, $mapeo, $a, $inicio, $quien) {
             $ahora = now();
 
-            // Los vehículos que aún no están en Flota se agregan con la descripción de Drivin
+            // Los vehículos que aún no están en Flota se agregan con la descripción de Drivin (si quien importa puede: ver
+            // agregaVehiculos); si no, la orden queda con su placa
             $nuevos = [];
-            foreach (collect($a['ordenes'])->filter(fn ($o) => $o['placa'] && ! $o['vehiculo_id'])->unique('placa') as $o) {
+            $porAgregar = $this->agregaVehiculos($quien) ? collect($a['ordenes'])->filter(fn ($o) => $o['placa'] && ! $o['vehiculo_id'])->unique('placa') : [];
+            foreach ($porAgregar as $o) {
                 $vehiculo = Vehiculo::withTrashed()->firstOrNew(['placa' => $o['placa']]);
                 if ($vehiculo->trashed()) {
                     $vehiculo->restore();
@@ -96,6 +109,25 @@ class ImportadorPreliquidacion
 
             $fechaPrincipal = collect($a['fechas'])->sortDesc()->keys()->first();
             $fuera = collect($a['fueraDeOperacion'])->where('incluida', false);
+            $incluidas = collect($a['fueraDeOperacion'])->where('incluida', true);
+            $persona = fn ($p) => trim($p['nombre'].($p['cedula'] ? " · C.C. {$p['cedula']}" : ''));
+            $avisos = [
+                ...$a['advertencias'],
+                ...($fuera->isEmpty() ? [] : [[
+                    'tipo' => 'fuera_operacion',
+                    'titulo' => 'Personal que no hace parte de la operación',
+                    // Lo ya importado se omite al subir otra exportación: no hace falta anular esta carga
+                    'detalle' => 'Sus órdenes no se importaron. Si alguna sí era de esta operación, asigna a la persona, descarga de nuevo la exportación de Drivin y súbela: lo que ya se importó se omite. Si el informe de esa jornada ya se cerró, reábrelo antes.',
+                    'items' => $fuera->map(fn ($p) => ['valor' => $persona($p), 'ordenes' => $p['ordenes']])->values()->all(),
+                ]]),
+                // Quién decidió incluir a alguien de fuera queda en la bitácora; aquí, a quién
+                ...($incluidas->isEmpty() ? [] : [[
+                    'tipo' => 'incluidas_fuera_operacion',
+                    'titulo' => 'Personal de fuera de la operación que se incluyó',
+                    'detalle' => 'En la revisión se marcó para incluirlo solo en esta carga: sus órdenes sí se importaron.',
+                    'items' => $incluidas->map(fn ($p) => ['valor' => $persona($p), 'ordenes' => $p['ordenes']])->values()->all(),
+                ]]),
+            ];
 
             $carga->update([
                 'estado' => $a['totalErrores'] > 0 ? EstadoCarga::ConErrores : EstadoCarga::Procesada,
@@ -104,23 +136,17 @@ class ImportadorPreliquidacion
                 'mapeo_columnas' => $mapeo,
                 'fecha_operacion' => $fechaPrincipal,
                 'total_filas' => $a['filasLeidas'],
-                'filas_validas' => $a['filasLeidas'] - $a['filasConError'],
+                // Las filas de otras operaciones no son válidas ni con error: no eran de esta carga
+                'filas_validas' => $a['filasLeidas'] - $a['filasConError'] - $a['otraOperacion']['filas'],
                 'filas_error' => $a['filasConError'],
                 'ordenes_importadas' => count($a['ordenes']),
-                'advertencias' => $a['totalAdvertencias'] + ($fuera->isEmpty() ? 0 : 1),
+                'advertencias' => $a['totalAdvertencias'] + ($fuera->isEmpty() ? 0 : 1) + ($incluidas->isEmpty() ? 0 : 1),
                 'errores' => $a['errores'],
                 'resumen' => [
                     'totales' => $a['totales'],
                     'fechas' => $a['fechas'],
-                    'advertencias' => [
-                        ...$a['advertencias'],
-                        ...($fuera->isEmpty() ? [] : [[
-                            'tipo' => 'fuera_operacion',
-                            'titulo' => 'Personal que no hace parte de la operación',
-                            'detalle' => 'Sus órdenes no se importaron. Si alguna sí era de esta operación, anula la carga, asigna a la persona y vuelve a subir el archivo.',
-                            'items' => $fuera->map(fn ($p) => ['valor' => trim($p['nombre'].($p['cedula'] ? " · C.C. {$p['cedula']}" : '')), 'ordenes' => $p['ordenes']])->values()->all(),
-                        ]]),
-                    ],
+                    'otraOperacion' => $a['otraOperacion'],
+                    'advertencias' => $avisos,
                     'informes' => $informes,
                 ],
                 'procesado_en' => now(),
@@ -133,10 +159,25 @@ class ImportadorPreliquidacion
                 ['valor' => json_encode(['version' => MapeoColumnas::VERSION, 'encabezados' => $lectura['encabezados'], 'mapeo' => $mapeo], JSON_UNESCAPED_UNICODE), 'descripcion' => 'Último mapeo de columnas confirmado para la preliquidación de Drivin'],
             );
 
-            Bitacora::registrar('importada', $carga, ['ordenes' => count($a['ordenes']), 'filas_omitidas' => $a['filasConError'], 'ordenes_fuera' => $a['ordenesFuera']]);
+            Bitacora::registrar('importada', $carga, [
+                'ordenes' => count($a['ordenes']),
+                'filas_omitidas' => $a['filasConError'],
+                'ordenes_fuera' => $a['ordenesFuera'],
+                'filas_otra_operacion' => $a['otraOperacion']['filas'],
+                'incluidas_fuera_operacion' => $incluidas->map(fn ($p) => ['nombre' => $p['nombre'], 'cedula' => $p['cedula'], 'motivo' => $p['motivo'], 'operacion' => $p['operacion'], 'ordenes' => $p['ordenes']])->values()->all(),
+            ]);
 
             return ['ordenes' => count($a['ordenes']), 'informes' => $informes];
         });
+    }
+
+    /**
+     * Si al importar se agregan a Flota los vehículos nuevos. Flota es de todas las empresas: lo hace quien ve toda la
+     * operación (como siempre) o puede agregar vehículos; quien ve solo su operación deja la placa en la orden.
+     */
+    private function agregaVehiculos(?User $quien): bool
+    {
+        return $quien === null || $quien->alcanceEn(LineaServicio::logistica())->todo || $quien->puede('vehiculos.crear');
     }
 
     /** Retira las órdenes de la carga de los informes y los recalcula; solo si ninguno está cerrado. */

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\EstadoCarga;
 use App\Enums\EstadoInforme;
+use App\Models\Bitacora;
 use App\Models\Carga;
 use App\Models\Empresa;
 use App\Models\InformeDiario;
@@ -242,6 +243,11 @@ class CargaDrivinTest extends TestCase
         $revision = $this->subir($this->archivo([$this->fila('PDVT5', 'Aprobada')], 'b.xlsx'));
         $this->delete("/cargas/{$revision->id}")->assertRedirect('/cargas');
         $this->assertNull(Carga::find($revision->id));
+
+        // Como dice el diálogo: sale del historial de cargas, la bitácora dice quién la descartó y el archivo se conserva
+        $this->get('/cargas')->assertInertia(fn (Assert $p) => $p->where('cargas.data', fn ($c) => collect($c)->pluck('id')->all() === [$carga->id]));
+        $this->assertSame($this->coordinador->id, Bitacora::where('modelo_tipo', Carga::class)->where('modelo_id', $revision->id)->where('accion', 'descartada')->sole()->user_id);
+        Storage::disk('local')->assertExists(Carga::withTrashed()->find($revision->id)->archivo_path);
     }
 
     public function test_solo_entra_el_personal_de_la_operacion()
@@ -268,21 +274,25 @@ class CargaDrivinTest extends TestCase
             $persona('A1', '222222222'), $persona('A2', '333333333'), $persona('A3', '444444444'), $persona('A4', '555555555'), $persona('A5', '666666666'), $persona('A6', '777777777'), $persona('A7', '999999999'),
         ], 'operacion.xlsx', $encabezados));
 
+        // Una fila por persona y sede de sus órdenes
+        $clave = fn (string $cedula) => "{$cedula}|{$tugo->id}";
         $this->get("/cargas/{$carga->id}")->assertInertia(fn (Assert $p) => $p
             ->where('analisis.totales.ordenes', 2)
             ->where('analisis.ordenesFuera', 5)
             ->where('analisis.fueraDeOperacion', fn ($fuera) => collect($fuera)->pluck('motivo', 'clave')->sortKeys()->all() === [
-                '222222222' => 'otra_operacion', '333333333' => 'otra_operacion', '444444444' => 'sin_asignacion', '777777777' => 'sin_asignacion', '999999999' => 'sin_registrar',
+                $clave('222222222') => 'otra_operacion', $clave('333333333') => 'otra_operacion', $clave('444444444') => 'sin_asignacion', $clave('777777777') => 'sin_asignacion', $clave('999999999') => 'sin_registrar',
             ])
+            // Quien revisa ve todo: se dice dónde está asignada
+            ->where('analisis.fueraDeOperacion', fn ($fuera) => collect($fuera)->firstWhere('cedula', '333333333')['asignadoA'] === ['Ditransa · Sodimac'])
             ->where('analisis.grupos.0.operacion', 'Ditransa · TuGo')
         );
 
-        // Se dice dónde está asignada y se puede incluir solo en esta carga
-        $this->patch("/cargas/{$carga->id}", ['incluir' => ['222222222', '999999999']])->assertRedirect();
+        // Se puede incluir solo en esta carga
+        $this->patch("/cargas/{$carga->id}", ['incluir' => [$clave('222222222'), $clave('999999999')]])->assertRedirect();
         $this->get("/cargas/{$carga->id}")->assertInertia(fn (Assert $p) => $p
             ->where('analisis.totales.ordenes', 4)
             ->where('analisis.ordenesFuera', 3)
-            ->where('carga.opciones.incluir', ['222222222', '999999999'])
+            ->where('carga.opciones.incluir', [$clave('222222222'), $clave('999999999')])
         );
 
         // Ajustar otra cosa de la revisión no borra a quién se incluyó
@@ -294,11 +304,25 @@ class CargaDrivinTest extends TestCase
         $this->assertSame($otra->id, Orden::firstWhere('codigo_orden', 'A1')->auxiliar_id);
         $this->assertNull(Orden::where('auxiliar_id', $otraSede->id)->first());
 
-        // Lo que quedó por fuera se ve en el resultado de la carga
+        // Lo que quedó por fuera y a quién se incluyó se ve en el resultado de la carga y queda en la bitácora
         $this->get("/cargas/{$carga->id}")->assertInertia(fn (Assert $p) => $p
             ->component('cargas/resultado')
             ->where('advertencias', fn ($a) => collect($a)->firstWhere('tipo', 'fuera_operacion')['items'] !== [])
+            ->where('advertencias', fn ($a) => collect(collect($a)->firstWhere('tipo', 'incluidas_fuera_operacion')['items'])->pluck('valor')->sort()->values()->all() === ['PERSONA 222222222 · C.C. 222222222', 'PERSONA 999999999 · C.C. 999999999'])
         );
+        $registro = Bitacora::where('modelo_tipo', Carga::class)->where('modelo_id', $carga->id)->where('accion', 'importada')->sole();
+        $this->assertEqualsCanonicalizing(['otra_operacion', 'sin_registrar'], array_column($registro->cambios['incluidas_fuera_operacion'], 'motivo'));
+        $this->assertSame($this->coordinador->id, $registro->user_id);
+    }
+
+    public function test_incluir_con_la_clave_de_antes_sigue_valiendo_para_la_persona()
+    {
+        $encabezados = ['Nombre Plan', 'Fecha Plan', 'Código del Vehículo', 'Código de Orden', 'Estado de la orden', 'Asistente', 'Entregado por'];
+        $carga = $this->subir($this->archivo([$this->fila('C1', 'Aprobada', ['Entregado por' => '[Mobile] 999999999@justoatiempo.com', 'Asistente' => 'NADIE'])], 'antes.xlsx', $encabezados));
+
+        // Una revisión que quedó abierta con la clave sin la sede
+        $carga->update(['opciones' => ['incluir' => ['999999999']]]);
+        $this->get("/cargas/{$carga->id}")->assertInertia(fn (Assert $p) => $p->where('analisis.totales.ordenes', 1)->where('analisis.fueraDeOperacion.0.incluida', true));
     }
 
     public function test_quien_trabaja_en_toda_la_linea_hace_parte_de_cualquier_empresa()

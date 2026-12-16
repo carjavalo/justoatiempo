@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\Vehiculo;
 use App\Services\InformeLinea\JornadaLinea;
 use App\Support\OperacionLinea;
+use App\Support\TurnosDelDia;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -44,11 +45,19 @@ class ProgramacionController extends Controller
             ->sortBy(fn (Programacion $p) => $p->lugar())
             ->values();
 
-        // A quién se puede programar en cada lugar (y si ya está en otro lugar ese día)
-        $enOtroLugar = $programaciones->flatMap(fn (Programacion $p) => $p->asignaciones->map(fn ($a) => [$a->user_id, $p->lugar()]))
-            ->groupBy(0)->map(fn ($v) => $v->pluck(1)->all());
+        // A quién se puede programar en cada lugar, y dónde más tiene turno ese día: en cualquier línea o empresa, aunque
+        // quien mira no la vea (entonces se dice "otra operación", con el horario, sin nombrar la empresa)
+        $candidatos = $programaciones->mapWithKeys(fn (Programacion $p) => [$p->id => $op->personasEn($p->empresa_id, $p->sede_id, $p->sucursal_id, $fecha)]);
+        $deLaLinea = $op->personasDeLaLinea($fecha);
+        $ids = $programaciones->flatMap(fn (Programacion $p) => $p->asignaciones->pluck('user_id'))
+            ->merge($candidatos->flatMap(fn ($c) => $c->pluck('id')))
+            ->merge($deLaLinea->pluck('persona.id'));
+        $turnos = new TurnosDelDia($request->user(), $fecha, $linea->id, $ids);
+        // Junto a cada persona, su cargo en ese lugar (el de su asignación allí) y su cédula
+        $cargos = OperacionLinea::cargos($linea, $ids);
+        $detalle = fn (?User $u, Programacion $p) => $u ? OperacionLinea::detalle($cargos($u->id, $p->empresa_id, $p->sede_id, $p->sucursal_id), $u->cedula) : '';
 
-        $filas = $programaciones->map(function (Programacion $p) use ($op, $fecha, $enOtroLugar) {
+        $filas = $programaciones->map(function (Programacion $p) use ($candidatos, $turnos, $detalle) {
             $personas = $p->asignaciones->sortBy(fn ($a) => sprintf('%05d', $a->orden ?? 99999).'|'.($a->hora_entrada ?? '99').'|'.$a->persona?->name)->values();
             $presentes = $personas->filter(fn ($a) => $a->asistencia?->presente())->count();
 
@@ -64,7 +73,7 @@ class ProgramacionController extends Controller
                     'id' => $a->id,
                     'userId' => $a->user_id,
                     'nombre' => $a->persona?->name ?? 'Persona eliminada',
-                    'detalle' => trim(($a->persona?->cargo ?? '').($a->persona?->cedula ? " · C.C. {$a->persona->cedula}" : ''), ' ·'),
+                    'detalle' => $detalle($a->persona, $p),
                     'entrada' => $a->hora_entrada ? substr($a->hora_entrada, 0, 5) : null,
                     'salida' => $a->hora_salida ? substr($a->hora_salida, 0, 5) : null,
                     'vehiculoId' => $a->vehiculo_id,
@@ -75,15 +84,15 @@ class ProgramacionController extends Controller
                     'observacion' => $a->observacion,
                     'registradaPor' => $a->registradaPor?->name,
                     // También programada en otro lugar ese día
-                    'otrosLugares' => array_values(array_diff($enOtroLugar[$a->user_id] ?? [], [$p->lugar()])),
+                    'otrosLugares' => $turnos->describirOtros($a->user_id, $p->id),
                 ])->values(),
-                'candidatos' => $op->personasEn($p->empresa_id, $p->sede_id, $p->sucursal_id, $fecha)
+                'candidatos' => $candidatos[$p->id]
                     ->reject(fn (User $u) => $p->asignaciones->contains('user_id', $u->id))
                     ->map(fn (User $u) => [
                         'id' => $u->id,
                         'nombre' => $u->name,
-                        'detalle' => trim(($u->cargo ?? '').($u->cedula ? " · C.C. {$u->cedula}" : ''), ' ·'),
-                        'otrosLugares' => $enOtroLugar[$u->id] ?? [],
+                        'detalle' => $detalle($u, $p),
+                        'otrosLugares' => $turnos->describirOtros($u->id),
                     ])->values(),
             ];
         });
@@ -92,13 +101,14 @@ class ProgramacionController extends Controller
         $registradas = $todas->whereNotNull('asistencia');
         $lugares = $filas->map(fn ($f) => ['requeridas' => $f['requeridas'], 'programadas' => $f['personas']->count(), 'presentes' => $f['presentes']]);
 
-        // Cualquiera de la línea se puede programar en cualquier lugar: cada lugar ofrece primero a las suyas
-        $personasLinea = $op->personasDeLaLinea($fecha)->map(fn (array $x) => [
+        // Cualquiera de la línea se puede programar en cualquier lugar: cada lugar ofrece primero a las suyas. Fuera de
+        // su asignación, su cargo es el suyo (o el de toda la línea)
+        $personasLinea = $deLaLinea->map(fn (array $x) => [
             'id' => $x['persona']->id,
             'nombre' => $x['persona']->name,
-            'detalle' => trim(($x['persona']->cargo ?? '').($x['persona']->cedula ? " · C.C. {$x['persona']->cedula}" : ''), ' ·'),
+            'detalle' => OperacionLinea::detalle($cargos($x['persona']->id), $x['persona']->cedula),
             'asignadaEn' => $x['asignadaEn'],
-            'otrosLugares' => $enOtroLugar[$x['persona']->id] ?? [],
+            'otrosLugares' => $turnos->describirOtros($x['persona']->id),
         ])->values();
 
         // Para copiar: el último día anterior con programación en lo que ve
@@ -223,6 +233,11 @@ class ProgramacionController extends Controller
         if ($destino->asignaciones()->where('user_id', $fila->user_id)->exists()) {
             throw ValidationException::withMessages(['programacion_id' => "{$fila->persona?->name} ya está programada en {$destino->lugar()} ese día."]);
         }
+        // Lleva su turno: no puede quedar a la misma hora que otro suyo ese día, en esta u otra operación
+        $turnos = new TurnosDelDia($request->user(), $origen->fecha, $origen->linea_servicio_id, [$fila->user_id]);
+        if ($cruce = $turnos->cruce($fila->user_id, $fila->hora_entrada, $fila->hora_salida, $origen->id)) {
+            throw ValidationException::withMessages(['programacion_id' => $turnos->mensajeCruce($fila->persona?->name ?? 'La persona', $cruce).' Cambia primero su turno.']);
+        }
 
         $ultimo = $destino->asignaciones()->max('orden');
         Bitacora::registrar('movida', $fila, ['persona' => $fila->persona?->name, 'de' => $origen->lugar(), 'a' => $destino->lugar(), 'fecha' => $origen->fecha->toDateString()]);
@@ -270,7 +285,13 @@ class ProgramacionController extends Controller
 
         $copiadas = 0;
         $disponibles = null;
-        DB::transaction(function () use ($origen, $yaProgramados, $datos, $linea, $request, $op, &$copiadas, &$disponibles) {
+        $dia = Carbon::parse($datos['fecha']);
+        // Los turnos que ya tienen ese día, en esta y en las demás operaciones: quien quedaría a la misma hora en dos
+        // lugares no se copia (se dice quién), y quien tiene otro turno sin horas se copia con un aviso
+        $turnos = new TurnosDelDia($request->user(), $dia, $linea->id, $origen->flatMap(fn (Programacion $p) => $p->asignaciones->pluck('user_id')));
+        $cruzadas = [];
+        $sinComparar = [];
+        DB::transaction(function () use ($origen, $yaProgramados, $datos, $linea, $request, $op, $dia, $turnos, &$copiadas, &$disponibles, &$cruzadas, &$sinComparar) {
             foreach ($origen as $p) {
                 $clave = OperacionLinea::clave($p->empresa_id, $p->sede_id, $p->sucursal_id);
                 if ($yaProgramados->contains($clave) || ! $op->incluye($p->empresa_id, $p->sede_id, $p->sucursal_id)) {
@@ -281,17 +302,34 @@ class ProgramacionController extends Controller
                     'fecha' => $datos['fecha'], 'linea_servicio_id' => $linea->id, 'creado_por' => $request->user()->id,
                 ]);
                 // Solo quien sigue en la línea ese día (aunque lo hayan programado fuera de su asignación)
-                $disponibles ??= $op->personasDeLaLinea(Carbon::parse($datos['fecha']))->pluck('persona.id');
+                $disponibles ??= $op->personasDeLaLinea($dia)->pluck('persona.id');
                 foreach ($p->asignaciones->whereIn('user_id', $disponibles) as $a) {
-                    $nueva->asignaciones()->create($a->only(['user_id', 'orden', 'hora_entrada', 'hora_salida', 'vehiculo_id', 'ruta']));
+                    if ($turnos->cruce($a->user_id, $a->hora_entrada, $a->hora_salida)) {
+                        $cruzadas[] = $a->user_id;
+
+                        continue;
+                    }
+                    if ($turnos->sinComparar($a->user_id, $a->hora_entrada, $a->hora_salida)) {
+                        $sinComparar[] = $a->user_id;
+                    }
+                    $copia = $nueva->asignaciones()->create($a->only(['user_id', 'orden', 'hora_entrada', 'hora_salida', 'vehiculo_id', 'ruta']));
+                    $turnos->agregar($copia->setRelation('programacion', $nueva));
                 }
                 $copiadas++;
             }
         });
 
-        return back()->with($copiadas ? 'success' : 'error', $copiadas
-            ? ($copiadas === 1 ? 'Se copió la programación de 1 lugar.' : "Se copió la programación de {$copiadas} lugares.")
-            : 'No había nada que copiar: los lugares de ese día ya están programados.');
+        if (! $copiadas) {
+            return back()->with('error', 'No había nada que copiar: los lugares de ese día ya están programados.');
+        }
+        $nombres = fn (array $ids) => User::whereIn('id', array_unique($ids))->orderBy('name')->pluck('name')->all();
+        $noCopiadas = $nombres($cruzadas);
+
+        return back()->with('success', implode(' ', array_filter([
+            $copiadas === 1 ? 'Se copió la programación de 1 lugar.' : "Se copió la programación de {$copiadas} lugares.",
+            $noCopiadas ? 'No se copió a '.TurnosDelDia::enumerar($noCopiadas).': ese día ya '.(count($noCopiadas) === 1 ? 'tiene' : 'tienen').' un turno a la misma hora en otro lugar.' : null,
+            TurnosDelDia::avisoSinComparar($nombres($sinComparar)),
+        ])));
     }
 
     /** Agrega personas a la programación de un lugar, con el mismo turno. */
@@ -312,18 +350,30 @@ class ProgramacionController extends Controller
             throw ValidationException::withMessages(['personas' => 'Esas personas no trabajan en esta línea.']);
         }
 
+        // Nadie queda a la misma hora en dos lugares ese día (en esta línea o en otra empresa): si el turno se cruza no se
+        // agrega a nadie y se dice con quién, para desmarcarla o cambiar la hora. Sin horas para comparar, solo se avisa
+        $entrada = $datos['hora_entrada'] ?? null;
+        $salida = $datos['hora_salida'] ?? null;
+        $turnos = new TurnosDelDia($request->user(), $programacion->fecha, $programacion->linea_servicio_id, $elegidas);
+        $nombres = User::whereIn('id', $elegidas)->orderBy('name')->pluck('name', 'id');
+        $cruces = $nombres->map(fn (string $nombre, int $id) => ($t = $turnos->cruce($id, $entrada, $salida, $programacion->id)) ? $turnos->mensajeCruce($nombre, $t) : null)->filter();
+        if ($cruces->isNotEmpty()) {
+            throw ValidationException::withMessages(['personas' => $cruces->implode(' ').($cruces->count() === 1 ? ' Desmárcala o cambia el turno.' : ' Desmárcalas o cambia el turno.')]);
+        }
+
         $ultimo = $programacion->asignaciones()->max('orden');
         foreach ($elegidas as $id) {
             $programacion->asignaciones()->firstOrCreate(['user_id' => $id], [
-                'hora_entrada' => $datos['hora_entrada'] ?? null,
-                'hora_salida' => $datos['hora_salida'] ?? null,
+                'hora_entrada' => $entrada,
+                'hora_salida' => $salida,
                 // Si el lugar ya tiene un orden puesto a mano, quien llega va al final
                 'orden' => $ultimo === null ? null : ++$ultimo,
             ]);
         }
         $n = $elegidas->count();
+        $sinComparar = $nombres->filter(fn (string $nombre, int $id) => $turnos->sinComparar($id, $entrada, $salida, $programacion->id))->values()->all();
 
-        return back()->with('success', $n === 1 ? 'Se agregó 1 persona a la programación.' : "Se agregaron {$n} personas a la programación.");
+        return back()->with('success', trim(($n === 1 ? 'Se agregó 1 persona a la programación.' : "Se agregaron {$n} personas a la programación.").' '.TurnosDelDia::avisoSinComparar($sinComparar)));
     }
 
     /** Cambia el turno (y en logística el vehículo y la ruta) de una persona programada. */
@@ -337,9 +387,19 @@ class ProgramacionController extends Controller
             'vehiculo_id' => [Rule::excludeIf(! $logistica), 'nullable', 'integer', Rule::exists('vehiculos', 'id')->where('activo', true)],
             'ruta' => [Rule::excludeIf(! $logistica), 'nullable', 'string', 'max:120'],
         ], ['hora_entrada.date_format' => 'Escribe la hora como 07:00.', 'hora_salida.date_format' => 'Escribe la hora como 17:00.', 'vehiculo_id.exists' => 'Elige un vehículo activo de la flota.']);
+        $nombre = $fila->persona?->name ?? 'La persona';
+        // El nuevo horario no puede pisar otro turno suyo ese día, en esta u otra operación
+        $turnos = new TurnosDelDia($request->user(), $fila->programacion->fecha, $fila->programacion->linea_servicio_id, [$fila->user_id]);
+        $entrada = $datos['hora_entrada'] ?? null;
+        $salida = $datos['hora_salida'] ?? null;
+        $cambia = $entrada !== ($fila->hora_entrada ? substr($fila->hora_entrada, 0, 5) : null) || $salida !== ($fila->hora_salida ? substr($fila->hora_salida, 0, 5) : null);
+        if ($cambia && ($cruce = $turnos->cruce($fila->user_id, $entrada, $salida, $fila->programacion_id))) {
+            throw ValidationException::withMessages(['hora_entrada' => $turnos->mensajeCruce($nombre, $cruce)]);
+        }
         $fila->update($datos);
+        $aviso = $cambia && $turnos->sinComparar($fila->user_id, $entrada, $salida, $fila->programacion_id) ? TurnosDelDia::avisoSinComparar([$nombre]) : null;
 
-        return back()->with('success', "Turno de {$fila->persona?->name} actualizado.");
+        return back()->with('success', trim("Turno de {$nombre} actualizado. {$aviso}"));
     }
 
     public function quitarPersona(Request $request, ProgramacionAsignacion $fila): RedirectResponse
@@ -364,6 +424,14 @@ class ProgramacionController extends Controller
             'observacion' => ['nullable', 'string', 'max:255'],
         ], ['hora_llegada.date_format' => 'Escribe la hora como 07:20.']);
         $estado = isset($datos['asistencia']) ? EstadoAsistencia::from($datos['asistencia']) : null;
+        // Nadie está presente en dos lugares a la misma hora (p. ej. en dos empresas que no ven la una la otra). Se revisa
+        // al pasar a presente: a quien ya lo estaba se le puede corregir la hora de llegada o la observación
+        if ($estado?->presente() && ! $fila->asistencia?->presente()) {
+            $turnos = new TurnosDelDia($request->user(), $fila->programacion->fecha, $fila->programacion->linea_servicio_id, [$fila->user_id]);
+            if ($cruce = $turnos->cruce($fila->user_id, $fila->hora_entrada, $fila->hora_salida, $fila->programacion_id, soloPresentes: true)) {
+                throw ValidationException::withMessages(['asistencia' => $turnos->mensajeCruce($fila->persona?->name ?? 'La persona', $cruce, 'presente').' No puede estar en dos lugares a la misma hora.']);
+            }
+        }
 
         $fila->update([
             'asistencia' => $estado,
@@ -382,11 +450,17 @@ class ProgramacionController extends Controller
     {
         $this->autorizar($request->user(), $programacion, 'programacion.asistencia');
         $this->noEsFutura($programacion);
-        $n = $programacion->asignaciones()->whereNull('asistencia')->update([
+        // Quien ya quedó presente a la misma hora en otro lugar no se marca: se dice quién, para revisarlo una a una
+        $pendientes = $programacion->asignaciones()->whereNull('asistencia')->with('persona:id,name')->get();
+        $turnos = new TurnosDelDia($request->user(), $programacion->fecha, $programacion->linea_servicio_id, $pendientes->pluck('user_id'));
+        $cruzadas = $pendientes->filter(fn (ProgramacionAsignacion $a) => $turnos->cruce($a->user_id, $a->hora_entrada, $a->hora_salida, $programacion->id, soloPresentes: true));
+        $n = $programacion->asignaciones()->whereNull('asistencia')->whereNotIn('id', $cruzadas->pluck('id'))->update([
             'asistencia' => EstadoAsistencia::Asistio->value, 'asistencia_por' => $request->user()->id, 'asistencia_en' => now(),
         ]);
+        $nombres = $cruzadas->map(fn (ProgramacionAsignacion $a) => $a->persona?->name ?? 'Persona eliminada')->sort()->values()->all();
 
-        return back()->with('success', $n === 1 ? '1 persona quedó presente.' : "{$n} personas quedaron presentes.");
+        return back()->with('success', trim(($n === 1 ? '1 persona quedó presente.' : "{$n} personas quedaron presentes.")
+            .($nombres ? ' '.TurnosDelDia::enumerar($nombres).(count($nombres) === 1 ? ' no: ya quedó presente' : ' no: ya quedaron presentes').' a la misma hora en otro lugar.' : '')));
     }
 
     /** @return array<string, mixed> */

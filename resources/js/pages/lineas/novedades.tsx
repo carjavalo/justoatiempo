@@ -1,8 +1,17 @@
-import { ConfirmarEliminar } from '@/components/admin/acciones';
+import {
+    BotonFila,
+    clasePrincipalFila,
+    ConfirmarEliminar,
+    elementoEnfocado,
+    enfocarPrimero,
+    MasAcciones,
+    recordarRetorno,
+    type RetornoFoco,
+} from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { CampoBusqueda, FiltroLista, useFiltros } from '@/components/admin/filtros';
 import { OpcionesRadio } from '@/components/admin/opciones-radio';
-import { Paginacion, SinResultados } from '@/components/admin/piezas';
+import { claseFocoLista, Paginacion, propsLista, SinResultados } from '@/components/admin/piezas';
 import { DialogoFormulario } from '@/components/dialogo-formulario';
 import {
     AlertTriangle,
@@ -12,7 +21,6 @@ import {
     CircleDashed,
     EnRevision,
     Felicitacion,
-    MoreHorizontal,
     Pencil,
     Plus,
     type TipoIcono,
@@ -24,7 +32,7 @@ import { fechaDia } from '@/components/linea/dia';
 import { MarcoLinea } from '@/components/linea/marco-linea';
 import { type OpcionSelector, Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useBorradorAlAbrir } from '@/hooks/use-borrador';
@@ -77,8 +85,12 @@ interface Props {
     /** Cuántas hay en cada estado con el lugar y la búsqueda elegidos (cuadran con la lista). */
     conteo: Record<Estado, number>;
     lugares: OpcionSelector[];
-    /** Las personas de la línea y las claves de los lugares donde trabajan. */
-    personas: { id: number; nombre: string; detalle: string; lugares: string[] }[];
+    /**
+     * Quienes trabajan en la línea: `lugares`, donde tienen asignación (o en toda su sede o empresa); `turnos`, "fecha|lugar"
+     * de los días que estuvieron programados en otro lugar (cubrieron un turno), con la misma regla de la programación.
+     * `detalle`, su cargo y su cédula; `detalles`, los de cada lugar donde su cargo es otro (por la clave del lugar).
+     */
+    personas: { id: number; nombre: string; detalle: string; detalles?: Record<string, string>; lugares: string[]; turnos: string[] }[];
     tipos: { valor: string; gravedad: Gravedad }[];
     gravedades: { valor: Gravedad; texto: string }[];
     estados: { valor: Estado; texto: string }[];
@@ -120,6 +132,22 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
     const [corrigiendo, setCorrigiendo] = useState<Novedad | null>(null);
     const [eliminando, setEliminando] = useState<Novedad | null>(null);
     const lista = useRef<HTMLUListElement>(null);
+    // El botón que abrió el formulario o la confirmación (recibe el foco al cerrar) y, por si la novedad sale de la lista
+    // al guardar (se cerró, ya no cumple el filtro), su vecina
+    const [origen, setOrigen] = useState<HTMLElement | null>(null);
+    const retorno = useRef<RetornoFoco | null>(null);
+    const botonEliminar = useRef<HTMLElement | null>(null);
+    const desde = (boton: HTMLElement | null) => {
+        const elemento = boton ?? elementoEnfocado();
+        setOrigen(elemento);
+        retorno.current = recordarRetorno(elemento);
+    };
+    // Si la novedad ya no está, el foco pasa a la vecina en vez de quedarse en el contenido
+    const siSalio = () =>
+        window.setTimeout(() => {
+            const r = retorno.current;
+            if (r && !r.origen?.isConnected) enfocarPrimero(r.vecina, r.lista);
+        }, 50);
     const textoGravedad = (g: Gravedad) => gravedades.find((x) => x.valor === g)?.texto ?? g;
     const textoEstado = (e: Estado) => estados.find((x) => x.valor === e)?.texto ?? e;
     // El estado tiene su propio control: "Quitar filtros" deja el estado y quita la búsqueda y el lugar
@@ -138,17 +166,19 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
           : `No hay novedades ${segmentos.find((s) => s.valor === valores.estado)?.texto.toLowerCase()}.`;
 
     // Una sin falta se cierra de un toque, sin contar cómo se resolvió (no hubo nada que resolver)
-    const cerrar = (n: Novedad) =>
+    const cerrar = (n: Novedad, boton: HTMLElement) => {
+        desde(boton);
         router.patch(
             route('novedades.seguimiento', n.id),
             { estado: 'cerrada', seguimiento: '' },
             {
                 preserveScroll: true,
                 preserveState: true,
-                // Cerrada, sale de la lista: el foco queda en ella y no se pierde
-                onSuccess: () => requestAnimationFrame(() => document.activeElement === document.body && lista.current?.focus()),
+                // Cerrada, sale de la lista: el foco pasa a la novedad vecina (o a la lista) y no se pierde
+                onSuccess: siSalio,
             },
         );
+    };
 
     return (
         <MarcoLinea
@@ -161,7 +191,13 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
             acciones={
                 puede('novedades.registrar') &&
                 lugares.length > 0 && (
-                    <Button className="h-9 rounded-lg text-xs font-semibold" onClick={() => setRegistrando(true)}>
+                    <Button
+                        className="h-9 rounded-lg text-xs font-semibold"
+                        onClick={(e) => {
+                            desde(e.currentTarget);
+                            setRegistrando(true);
+                        }}
+                    >
                         <Plus className="size-4" aria-hidden="true" />
                         Registrar novedad
                     </Button>
@@ -243,8 +279,8 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
                     ref={lista}
                     role="list"
                     aria-label="Novedades"
-                    tabIndex={-1}
-                    className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] outline-hidden"
+                    {...propsLista}
+                    className={cn('bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)]', claseFocoLista)}
                 >
                     {novedades.data.map((n) => (
                         <FilaNovedad
@@ -256,10 +292,19 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
                             puedeCerrar={puede('novedades.cerrar')}
                             puedeEditar={puede('novedades.registrar')}
                             puedeEliminar={puede('novedades.eliminar')}
-                            onSeguimiento={() => setSiguiendo(n)}
-                            onCerrar={() => cerrar(n)}
-                            onEditar={() => setCorrigiendo(n)}
-                            onEliminar={() => setEliminando(n)}
+                            onSeguimiento={(boton) => {
+                                desde(boton);
+                                setSiguiendo(n);
+                            }}
+                            onCerrar={(boton) => cerrar(n, boton)}
+                            onEditar={(boton) => {
+                                desde(boton);
+                                setCorrigiendo(n);
+                            }}
+                            onEliminar={(boton) => {
+                                botonEliminar.current = boton;
+                                setEliminando(n);
+                            }}
                         />
                     ))}
                 </ul>
@@ -276,22 +321,36 @@ export default function Novedades({ linea, novedades, filtros, conteo, lugares, 
                     tipos={tipos}
                     gravedades={gravedades}
                     hoy={hoy}
+                    focoAlCerrar={origen}
                     onCerrar={() => {
                         setRegistrando(false);
                         setCorrigiendo(null);
+                        siSalio();
                     }}
                 />
             )}
             {eliminando && (
                 <ConfirmarEliminar
                     abierto
-                    nombre={`la novedad ${eliminando.tipo}`}
+                    titulo={`¿Eliminar la novedad «${eliminando.tipo}» del ${fechaDia(eliminando.fecha)}?`}
                     url={route('novedades.destroy', eliminando.id)}
                     consecuencia="Para una novedad registrada por error: deja de verse. No se borra: queda en el historial. Si ya se resolvió, mejor ciérrala: así queda en el informe de la jornada."
                     onCerrar={() => setEliminando(null)}
+                    origen={botonEliminar}
                 />
             )}
-            {siguiendo && <DialogoSeguimiento novedad={siguiendo} estados={estados} tiposAccion={tiposAccion} onCerrar={() => setSiguiendo(null)} />}
+            {siguiendo && (
+                <DialogoSeguimiento
+                    novedad={siguiendo}
+                    estados={estados}
+                    tiposAccion={tiposAccion}
+                    focoAlCerrar={origen}
+                    onCerrar={() => {
+                        setSiguiendo(null);
+                        siSalio();
+                    }}
+                />
+            )}
         </MarcoLinea>
     );
 }
@@ -331,8 +390,8 @@ function AutorPaso({ paso: p, conEstado = true }: { paso: Paso; conEstado?: bool
 
 /**
  * Una novedad: su gravedad a la izquierda (dibujo y color), qué pasó, y su estado y quién la registró al pie. A la vista,
- * solo la acción que sigue (dar seguimiento; cerrar, si no fue una falta; ver o reabrir, si ya se cerró); editar y
- * eliminar, en "Más acciones".
+ * la acción que sigue (dar seguimiento; cerrar, si no fue una falta; ver o reabrir, si ya se cerró), Editar y Eliminar
+ * (components/admin/acciones.tsx). En "Más acciones" solo queda dar seguimiento cuando lo que sigue es cerrar.
  */
 function FilaNovedad({
     novedad: n,
@@ -354,27 +413,29 @@ function FilaNovedad({
     puedeCerrar: boolean;
     puedeEditar: boolean;
     puedeEliminar: boolean;
-    onSeguimiento: () => void;
-    onCerrar: () => void;
-    onEditar: () => void;
-    onEliminar: () => void;
+    /** Cada una recibe el botón que la abrió, para devolverle el foco al cerrar. */
+    onSeguimiento: (boton: HTMLElement | null) => void;
+    onCerrar: (boton: HTMLElement) => void;
+    onEditar: (boton: HTMLElement) => void;
+    onEliminar: (boton: HTMLElement) => void;
 }) {
     const cerrada = n.estado === 'cerrada';
     const sinFalta = n.gravedad === 'ninguna';
     const gravedad = GRAVEDAD[n.gravedad];
     const Icono = n.tipo === FELICITACION ? Felicitacion : gravedad.icono;
     const IconoEstado = ESTADO[n.estado];
-    const deCual = ` la novedad ${n.tipo} del ${fechaDia(n.fecha)}`;
-    // Lo que no es la acción principal; sin nada, no hay menú
+    const cual = `la novedad ${n.tipo} del ${fechaDia(n.fecha)}`;
+    const deCual = ` ${cual}`;
+    // Dar seguimiento, cuando lo que sigue es cerrarla (no fue una falta): lo único que va en "Más acciones"
     const masDarSeguimiento = puedeCerrar && !cerrada && sinFalta;
+    const mas = useRef<HTMLButtonElement>(null);
     // Las notas, de la más reciente a la primera: la última a la vista y las demás en el historial
     const notas = n.seguimientos.filter((p) => p.nota).reverse();
     const [ultima, ...anteriores] = notas;
-    const masEditar = puedeEditar && !cerrada;
-    const conMenu = masDarSeguimiento || masEditar || puedeEliminar;
+    const editable = puedeEditar && !cerrada;
 
     return (
-        <li className="flex gap-3 px-4 py-4 sm:gap-4 sm:px-5">
+        <li data-fila="" className="flex gap-3 px-4 py-4 sm:gap-4 sm:px-5">
             {/* Resuelta, su gravedad ya no llama la atención */}
             <span
                 className={cn(
@@ -404,54 +465,53 @@ function FilaNovedad({
                             )}
                         </p>
                     </div>
-                    <div className="flex items-center gap-1">
+                    {/* [lo que sigue] [Editar] [Eliminar] [⋯]: las acciones de la novedad a la vista. Lo que sigue, con la
+                        altura de los BotonFila, lleva data-boton-fila: si la novedad de arriba sale de la lista, el foco llega aquí */}
+                    <div className="flex flex-wrap items-center gap-1">
                         {puedeCerrar &&
                             (cerrada ? (
-                                <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" onClick={onSeguimiento}>
+                                <Button
+                                    variant="outline"
+                                    data-boton-fila=""
+                                    className={clasePrincipalFila}
+                                    onClick={(e) => onSeguimiento(e.currentTarget)}
+                                >
                                     Ver o reabrir
                                     <span className="sr-only">{deCual}</span>
                                 </Button>
                             ) : sinFalta ? (
-                                <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" onClick={onCerrar}>
+                                <Button
+                                    variant="outline"
+                                    data-boton-fila=""
+                                    className={clasePrincipalFila}
+                                    onClick={(e) => onCerrar(e.currentTarget)}
+                                >
                                     <Check className="size-4" aria-hidden="true" />
                                     Cerrar
                                     <span className="sr-only">{deCual}</span>
                                 </Button>
                             ) : (
-                                <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" onClick={onSeguimiento}>
+                                <Button
+                                    variant="outline"
+                                    data-boton-fila=""
+                                    className={clasePrincipalFila}
+                                    onClick={(e) => onSeguimiento(e.currentTarget)}
+                                >
                                     Dar seguimiento
                                     <span className="sr-only"> a{deCual}</span>
                                 </Button>
                             ))}
-                        {conMenu && (
-                            <DropdownMenu modal={false}>
-                                <DropdownMenuTrigger asChild>
-                                    <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground size-9 rounded-lg">
-                                        <MoreHorizontal className="size-5" aria-hidden="true" />
-                                        <span className="sr-only">Más acciones para{deCual}</span>
-                                    </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="min-w-44">
-                                    {masDarSeguimiento && (
-                                        <DropdownMenuItem onSelect={onSeguimiento} className="gap-2">
-                                            <EnRevision className="size-4" aria-hidden="true" />
-                                            Dar seguimiento
-                                        </DropdownMenuItem>
-                                    )}
-                                    {masEditar && (
-                                        <DropdownMenuItem onSelect={onEditar} className="gap-2">
-                                            <Pencil className="size-4" aria-hidden="true" />
-                                            Editar
-                                        </DropdownMenuItem>
-                                    )}
-                                    {puedeEliminar && (
-                                        <DropdownMenuItem onSelect={onEliminar} className="text-critical focus:text-critical gap-2">
-                                            <Trash2 className="size-4" aria-hidden="true" />
-                                            Eliminar
-                                        </DropdownMenuItem>
-                                    )}
-                                </DropdownMenuContent>
-                            </DropdownMenu>
+                        {editable && <BotonFila texto="Editar" de={cual} icono={Pencil} onClick={(e) => onEditar(e.currentTarget)} />}
+                        {puedeEliminar && (
+                            <BotonFila texto="Eliminar" de={cual} icono={Trash2} peligro onClick={(e) => onEliminar(e.currentTarget)} />
+                        )}
+                        {masDarSeguimiento && (
+                            <MasAcciones ref={mas} de={cual}>
+                                <DropdownMenuItem onSelect={() => onSeguimiento(mas.current)} className="gap-2">
+                                    <EnRevision className="size-4" aria-hidden="true" />
+                                    Dar seguimiento
+                                </DropdownMenuItem>
+                            </MasAcciones>
                         )}
                     </div>
                 </div>
@@ -529,6 +589,7 @@ function DialogoRegistrar({
     tipos,
     gravedades,
     hoy,
+    focoAlCerrar,
     onCerrar,
 }: {
     /** La que se corrige; sin ella se registra una nueva. */
@@ -539,6 +600,8 @@ function DialogoRegistrar({
     tipos: Props['tipos'];
     gravedades: Props['gravedades'];
     hoy: string;
+    /** El botón que lo abrió: recibe el foco al cerrar. */
+    focoAlCerrar: HTMLElement | null;
     onCerrar: () => void;
 }) {
     const inicial: { fecha: string; lugar: string; user_id: string; tipo: string; gravedad: Gravedad | ''; descripcion: string } = novedad
@@ -554,11 +617,23 @@ function DialogoRegistrar({
     const form = useForm(inicial);
     // El borrador de esta novedad (o de la nueva) se recupera al abrir
     const borrador = useBorradorAlAbrir(`novedades-${linea.slug}`, novedad?.id ?? null, form);
-    const delLugar = personas.filter((p) => form.data.lugar && p.lugares.includes(form.data.lugar));
+    // Quien trabaja allí, y quien ese día estuvo programado allí aunque su asignación sea de otro lugar
+    const delLugar = personas.filter(
+        (p) => form.data.lugar && (p.lugares.includes(form.data.lugar) || p.turnos.includes(`${form.data.fecha}|${form.data.lugar}`)),
+    );
     // Quien ya está en la novedad se conserva aunque hoy no tenga asignación allí
     const personasLugar =
         novedad?.personaId && novedad.persona && !delLugar.some((p) => p.id === novedad.personaId)
-            ? [...delLugar, { id: novedad.personaId, nombre: novedad.persona, detalle: novedad.cedula ? `C.C. ${novedad.cedula}` : '', lugares: [] }]
+            ? [
+                  ...delLugar,
+                  {
+                      id: novedad.personaId,
+                      nombre: novedad.persona,
+                      detalle: novedad.cedula ? `C.C. ${novedad.cedula}` : '',
+                      lugares: [],
+                      turnos: [],
+                  },
+              ]
             : delLugar;
     // Un tipo que ya no está en la lista también se conserva
     const opcionesTipo =
@@ -591,6 +666,7 @@ function DialogoRegistrar({
             procesando={form.processing}
             textoEnviar={novedad ? 'Guardar cambios' : 'Registrar'}
             borrador={borrador}
+            focoAlCerrar={focoAlCerrar}
         >
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
                 <Campo id="fecha" etiqueta="Fecha" requerido error={form.errors.fecha}>
@@ -621,7 +697,7 @@ function DialogoRegistrar({
                     form.data.lugar
                         ? delLugar.length
                             ? 'Opcional: si la novedad es de una persona.'
-                            : 'Nadie de la línea trabaja en este lugar.'
+                            : 'Nadie de la línea trabaja en este lugar ni estuvo programado allí ese día.'
                         : 'Elige primero el lugar.'
                 }
                 error={form.errors.user_id}
@@ -633,7 +709,12 @@ function DialogoRegistrar({
                     disabled={!form.data.lugar || personasLugar.length === 0}
                     opciones={[
                         { valor: '', texto: 'Ninguna persona en particular' },
-                        ...personasLugar.map((p) => ({ valor: String(p.id), texto: p.nombre, detalle: p.detalle || undefined })),
+                        // Con su cargo en el lugar elegido
+                        ...personasLugar.map((p) => ({
+                            valor: String(p.id),
+                            texto: p.nombre,
+                            detalle: p.detalles?.[form.data.lugar] || p.detalle || undefined,
+                        })),
                     ]}
                 />
             </Campo>
@@ -674,11 +755,14 @@ function DialogoSeguimiento({
     novedad,
     estados,
     tiposAccion,
+    focoAlCerrar,
     onCerrar,
 }: {
     novedad: Novedad;
     estados: Props['estados'];
     tiposAccion: Props['tiposAccion'];
+    /** El botón que lo abrió: recibe el foco al cerrar. */
+    focoAlCerrar: HTMLElement | null;
     onCerrar: () => void;
 }) {
     const form = useForm<{ estado: Estado; seguimiento: string; accion: string; accion_descripcion: string }>({
@@ -710,6 +794,7 @@ function DialogoSeguimiento({
         <DialogoFormulario
             titulo={`Seguimiento: ${novedad.tipo}`}
             descripcion={`${fechaDia(novedad.fecha)} · ${novedad.lugar}${novedad.persona ? ` · ${novedad.persona}` : ''}`}
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\Vehiculo;
+use App\Support\OperacionLinea;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -64,7 +65,7 @@ class VehiculoController extends Controller
                 ->orderByRaw("case when lower(cargo) like '%conductor%' then 0 else 1 end")
                 ->orderBy('name')
                 ->get(['id', 'name', 'cargo', 'cedula'])
-                ->map(fn (User $u) => ['id' => $u->id, 'nombre' => $u->name, 'detalle' => trim(($u->cargo ?? '').($u->cedula ? " · C.C. {$u->cedula}" : ''), ' ·')]),
+                ->map(fn (User $u) => ['id' => $u->id, 'nombre' => $u->name, 'detalle' => OperacionLinea::detalle($u->cargo, $u->cedula)]),
             'tipos' => Vehiculo::whereNotNull('tipo')->distinct()->orderBy('tipo')->pluck('tipo'),
         ]);
     }

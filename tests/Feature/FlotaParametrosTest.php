@@ -51,7 +51,8 @@ class FlotaParametrosTest extends TestCase
             ->component('vehiculos/index')
             ->where('vehiculos.data.0.placa', 'SNX708')
             ->where('vehiculos.data.0.conductor', $conductor->name)
-            ->where('personas.0.id', $conductor->id));
+            ->where('personas.0.id', $conductor->id)
+            ->where('personas.0.detalle', 'Conductor · C.C. 94000111'));
     }
 
     public function test_un_coordinador_sin_permisos_de_flota_ni_parametros_no_los_abre(): void

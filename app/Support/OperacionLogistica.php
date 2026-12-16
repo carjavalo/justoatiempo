@@ -29,14 +29,15 @@ final class OperacionLogistica
 
     /**
      * @param  int|null  $sedePedida  la sede elegida en la vista (si está en el alcance)
-     * @param  bool  $soloEmpresas  quien ve solo lo suyo (el auxiliar) ve sus órdenes en sus empresas, sin fijar sede
+     * @param  bool  $soloLoSuyo  quien ve solo lo suyo en la línea (OperacionLinea::soloLoSuyoEn: el auxiliar, o quien en
+     *                            ella solo trabaja) ve sus órdenes en las empresas donde trabaja, sin fijar sede
      */
-    public static function para(User $user, ?int $sedePedida = null, bool $soloEmpresas = false): self
+    public static function para(User $user, ?int $sedePedida = null, bool $soloLoSuyo = false): self
     {
         $linea = LineaServicio::logistica();
         // El informe y el seguimiento de logística (los de Drivin) son de quien trabaja en ella
         abort_unless($user->trabajaEn($linea), 403, 'Esta herramienta es de otra línea de servicio.');
-        $alcance = $soloEmpresas ? $user->alcanceEn($linea)->soloEmpresas() : $user->alcanceEn($linea);
+        $alcance = $soloLoSuyo ? OperacionLinea::alcanceDeLoSuyo($user, $linea) : $user->alcanceEn($linea);
         $sedes = $alcance->filtrarSedes(Sede::query()
             ->whereHas('empresa', fn ($q) => $q->whereHas('lineas', fn ($l) => $l->whereKey($linea->id))))
             ->with('empresa:id,nombre,activo')

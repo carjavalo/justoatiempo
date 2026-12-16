@@ -1,4 +1,4 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { BarraFiltros, CampoBusqueda, FiltroLista, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
@@ -13,6 +13,9 @@ import {
     EncabezadoModulo,
     EstadoBadge,
     EstadoVacio,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
     Paginacion,
     SinResultados,
     Tabla,
@@ -94,16 +97,24 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                       meta_efectividad: formatoMeta.format(sede.meta),
                   }
                 : // Si la lista está filtrada por una empresa, la sede nueva nace en esa empresa
-                  { ...VACIO, empresa_id: /^\d+$/.test(valores.empresa) ? valores.empresa : '', meta_efectividad: formatoMeta.format(metaPorDefecto) },
+                  {
+                      ...VACIO,
+                      empresa_id: /^\d+$/.test(valores.empresa) ? valores.empresa : '',
+                      meta_efectividad: formatoMeta.format(metaPorDefecto),
+                  },
         );
         setAbierto(true);
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('sedes.update', editando.id), opciones);
         else form.post(route('sedes.store'), opciones);
     };
@@ -150,8 +161,9 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
             href={puede('usuarios.ver') ? route('usuarios.index', { sede: s.id }) : undefined}
         />
     );
-    const accionesDe = (s: FilaSede) => (
+    const accionesDe = (s: FilaSede, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={`la sede ${s.nombre}`}
             activo={s.activo}
             urlEstado={puede('sedes.estado') ? route('sedes.estado', s.id) : undefined}
@@ -239,7 +251,7 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                             <>
                                 {/* Desde 1024 px, la tabla con un grupo por empresa; debajo, los mismos grupos en bloques */}
                                 <div className="hidden lg:block">
-                                    <Tabla titulo="Sedes por empresa" minimo="min-w-[720px]" columnas={['38%', '18%', '20%', '18%', '3.5rem']}>
+                                    <Tabla titulo="Sedes por empresa" minimo="min-w-[812px]" columnas={['33%', '15%', '17%', '16%', ANCHO_ACCIONES]}>
                                         <thead className="text-muted-foreground border-b">
                                             <tr>
                                                 <th scope="col" className={claseTh}>
@@ -254,7 +266,7 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                                                 <th scope="col" className={claseTh}>
                                                     Usuarios
                                                 </th>
-                                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                                <th scope="col" className={claseTh}>
                                                     <span className="sr-only">Acciones</span>
                                                 </th>
                                             </tr>
@@ -263,24 +275,21 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                                             <tbody key={g.clave} className={cn('divide-y', i > 0 && 'border-t')}>
                                                 <EncabezadoGrupo columnas={5}>{g.filas[0].empresa ?? 'Empresa eliminada'}</EncabezadoGrupo>
                                                 {g.filas.map((s) => (
-                                                    <tr
-                                                        key={s.id}
-                                                        className={cn('hover:bg-muted/40 transition-colors', !s.activo && 'text-muted-foreground')}
-                                                    >
+                                                    <FilaTabla key={s.id} activo={s.activo}>
                                                         <th scope="row" className={cn(claseTd, 'font-normal')}>
                                                             {sedeDe(s)}
                                                         </th>
                                                         <td className={claseTd}>{metaDe(s)}</td>
                                                         <td className={claseTd}>{sucursalesDe(s)}</td>
                                                         <td className={claseTd}>{usuariosDe(s)}</td>
-                                                        <td className={cn(claseTd, 'text-right')}>{accionesDe(s)}</td>
-                                                    </tr>
+                                                        <td className={claseTd}>{accionesDe(s)}</td>
+                                                    </FilaTabla>
                                                 ))}
                                             </tbody>
                                         ))}
                                     </Tabla>
                                 </div>
-                                <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden">
+                                <ListaBloques titulo="Sedes por empresa" agrupada>
                                     {grupos.map((g, i) => (
                                         <section key={g.clave} aria-labelledby={`empresa-${g.clave}`} className={cn(i > 0 && 'border-t')}>
                                             <h2 id={`empresa-${g.clave}`} className="bg-muted/50 border-b px-4 py-2.5 text-sm font-semibold sm:px-5">
@@ -288,14 +297,8 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                                             </h2>
                                             <ul role="list" className="divide-y">
                                                 {g.filas.map((s) => (
-                                                    <li
-                                                        key={s.id}
-                                                        className={cn('grid gap-3 px-4 py-4 sm:px-5', !s.activo && 'text-muted-foreground')}
-                                                    >
-                                                        <div className="flex items-start justify-between gap-2">
-                                                            <div className="min-w-0 flex-1">{sedeDe(s)}</div>
-                                                            <div className="-mt-1 -mr-1">{accionesDe(s)}</div>
-                                                        </div>
+                                                    <FilaBloque key={s.id} activo={s.activo}>
+                                                        {sedeDe(s)}
                                                         <DatosBloque
                                                             datos={[
                                                                 ['Meta', metaDe(s)],
@@ -303,12 +306,13 @@ export default function Sedes({ sedes, total, filtros, empresas, metaPorDefecto 
                                                                 ['Usuarios', usuariosDe(s)],
                                                             ]}
                                                         />
-                                                    </li>
+                                                        {accionesDe(s, 'pie')}
+                                                    </FilaBloque>
                                                 ))}
                                             </ul>
                                         </section>
                                     ))}
-                                </div>
+                                </ListaBloques>
                             </>
                         )}
 

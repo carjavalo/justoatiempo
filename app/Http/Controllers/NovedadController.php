@@ -8,12 +8,15 @@ use App\Models\Asignacion;
 use App\Models\Bitacora;
 use App\Models\LineaServicio;
 use App\Models\NovedadLinea;
+use App\Models\ProgramacionAsignacion;
+use App\Models\User;
 use App\Support\OperacionLinea;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -25,6 +28,9 @@ use Inertia\Response;
  */
 class NovedadController extends Controller
 {
+    /** Hasta cuántos días atrás se ofrecen, al registrar una novedad, quienes cubrieron un turno fuera de su asignación. */
+    private const DIAS_TURNOS = 45;
+
     public function index(Request $request, LineaServicio $linea): Response
     {
         $op = OperacionLinea::para($request->user(), $linea, 'novedades.ver');
@@ -157,8 +163,12 @@ class NovedadController extends Controller
         if (! $lugar) {
             throw ValidationException::withMessages(['lugar' => 'Elige uno de los lugares de la lista.']);
         }
-        if (! empty($datos['user_id']) && (int) $datos['user_id'] !== $actual?->user_id && ! collect($this->personas($op))->contains(fn ($p) => $p['id'] === (int) $datos['user_id'] && in_array($lugar['clave'], $p['lugares'], true))) {
-            throw ValidationException::withMessages(['user_id' => 'Esta persona no trabaja en ese lugar en la línea.']);
+        // Quien trabaja allí según su asignación, o quien estaba programado allí ese día (cubrió el turno)
+        $persona = (int) ($datos['user_id'] ?? 0);
+        if ($persona && $persona !== $actual?->user_id
+            && ! in_array($lugar['clave'], $this->lugaresDePersonas($op)[$persona] ?? [], true)
+            && ! $this->programadaEn($op, $persona, $datos['fecha'], $lugar)) {
+            throw ValidationException::withMessages(['user_id' => 'Esta persona no trabaja en ese lugar en la línea ni estaba programada allí ese día.']);
         }
 
         return [
@@ -225,6 +235,8 @@ class NovedadController extends Controller
                 AccionDesempeno::create([
                     'user_id' => $novedad->user_id,
                     'linea_servicio_id' => $novedad->linea_servicio_id,
+                    // Queda donde pasó la novedad (AccionDesempeno lo toma de ella): así solo la ve quien ve ese lugar,
+                    // no la otra empresa de la persona
                     'novedad_id' => $novedad->id,
                     'fecha' => today(),
                     'tipo' => TipoAccion::from($datos['accion']),
@@ -243,25 +255,86 @@ class NovedadController extends Controller
     }
 
     /**
-     * Las personas de la línea que ve, con los lugares donde pueden trabajar (para elegir a quién le pasó).
+     * Las personas de la línea que ve, con los lugares donde pueden trabajar (para elegir a quién le pasó). Con la regla
+     * de la programación (OperacionLinea::tocaAsignacion): quien está en toda la sede también trabaja en su sucursal. Y
+     * quien se programó fuera de su asignación (cubrió un turno en otro lugar) cabe en las novedades de ese lugar y ese
+     * día: sus turnos van como "fecha|lugar". Nadie llega sin un lugar ni un turno de los que se ven.
      *
-     * @return list<array{id: int, nombre: string, detalle: string, lugares: list<string>}>
+     * Junto al nombre, su cargo y su cédula: `detalle`, con el cargo que tiene en sus lugares (o el suyo, si en cada
+     * uno tiene otro), y `detalles`, el de cada lugar donde su cargo es otro (su clave => su detalle).
+     *
+     * @return list<array{id: int, nombre: string, detalle: string, detalles: array<string, string>, lugares: list<string>, turnos: list<string>}>
      */
     private function personas(OperacionLinea $op): array
     {
-        $asignaciones = $op->alcance->filtrarAsignaciones(Asignacion::vigentes()->whereHas('lineas', fn ($q) => $q->whereKey($op->linea->id)))
+        $lugares = $this->lugaresDePersonas($op);
+
+        // Los turnos de las últimas semanas en los lugares que ve, fuera de los de su asignación
+        $turnos = ProgramacionAsignacion::query()
+            ->whereHas('programacion', fn ($q) => $op->filtrar($q, 'programaciones')->where('linea_servicio_id', $op->linea->id)
+                ->whereBetween('fecha', [today()->subDays(self::DIAS_TURNOS)->toDateString(), today()->toDateString()]))
+            ->whereHas('persona', fn ($q) => $q->where('activo', true))
+            ->with('programacion:id,fecha,empresa_id,sede_id,sucursal_id')
+            ->get(['id', 'programacion_id', 'user_id'])
+            ->map(fn (ProgramacionAsignacion $t) => [
+                'user_id' => $t->user_id,
+                'clave' => OperacionLinea::clave($t->programacion->empresa_id, $t->programacion->sede_id, $t->programacion->sucursal_id),
+                'fecha' => $t->programacion->fecha->toDateString(),
+            ])
+            ->reject(fn ($t) => in_array($t['clave'], $lugares[$t['user_id']] ?? [], true))
+            ->groupBy('user_id')
+            ->map(fn (Collection $suyos) => $suyos->map(fn ($t) => "{$t['fecha']}|{$t['clave']}")->unique()->values()->all());
+
+        $ids = $lugares->keys()->merge($turnos->keys())->unique()->values();
+        $cargos = OperacionLinea::cargos($op->linea, $ids);
+        $lugar = $op->lugares()->keyBy('clave');
+
+        return User::whereIn('id', $ids)
+            ->get(['id', 'name', 'cedula'])
+            ->map(function (User $u) use ($lugares, $turnos, $cargos, $lugar) {
+                $suyos = $lugares[$u->id] ?? [];
+                $deTurno = $turnos[$u->id] ?? [];
+                // Su cargo en cada lugar donde se le puede registrar una novedad (el de su asignación allí, o el suyo)
+                $enCada = collect([...$suyos, ...array_map(fn (string $t) => Str::after($t, '|'), $deTurno)])->unique()
+                    ->filter(fn (string $clave) => $lugar->has($clave))
+                    ->mapWithKeys(fn (string $clave) => [$clave => $cargos($u->id, $lugar[$clave]['empresa_id'], $lugar[$clave]['sede_id'], $lugar[$clave]['sucursal_id'])]);
+                $cargo = $enCada->unique()->count() === 1 ? $enCada->first() : $cargos($u->id);
+
+                return [
+                    'id' => $u->id,
+                    'nombre' => $u->name,
+                    'detalle' => OperacionLinea::detalle($cargo, $u->cedula),
+                    'detalles' => $enCada->reject(fn (?string $c) => $c === $cargo)->map(fn (?string $c) => OperacionLinea::detalle($c, $u->cedula))->all(),
+                    'lugares' => $suyos,
+                    'turnos' => $deTurno,
+                ];
+            })
+            ->sortBy('nombre')->values()->all();
+    }
+
+    /**
+     * Los lugares que ve donde puede trabajar cada persona activa de la línea, por su asignación (la regla de la
+     * programación: OperacionLinea::tocaAsignacion). Solo quien tiene alguno.
+     *
+     * @return Collection<int, list<string>> las claves de sus lugares, por el id de la persona
+     */
+    private function lugaresDePersonas(OperacionLinea $op): Collection
+    {
+        return Asignacion::vigentes()->whereHas('lineas', fn ($q) => $q->whereKey($op->linea->id))
             ->whereHas('usuario', fn ($q) => $q->where('activo', true))
-            ->with('usuario:id,name,cedula,cargo')
-            ->get(['id', 'user_id', 'empresa_id', 'sede_id', 'sucursal_id']);
-        $lugares = $op->lugares();
+            ->get(['id', 'user_id', 'empresa_id', 'sede_id', 'sucursal_id'])
+            ->filter(fn (Asignacion $a) => $op->tocaAsignacion($a))
+            ->groupBy('user_id')
+            ->map(fn (Collection $suyas) => $suyas->flatMap(fn (Asignacion $a) => $op->lugaresDe($a))->unique()->values()->all())
+            ->reject(fn (array $claves) => $claves === []);
+    }
 
-        return $asignaciones->groupBy('user_id')->map(function (Collection $suyas) use ($lugares) {
-            $u = $suyas->first()->usuario;
-            $claves = $lugares->filter(fn ($l) => $suyas->contains(fn (Asignacion $a) => $a->empresa_id === null || ($a->empresa_id === $l['empresa_id']
-                && ($l['sede_id'] === null || $a->sede_id === null || $a->sede_id === $l['sede_id'])
-                && ($l['sucursal_id'] === null || $a->sucursal_id === null || $a->sucursal_id === $l['sucursal_id']))))->pluck('clave')->values()->all();
-
-            return ['id' => $u->id, 'nombre' => $u->name, 'detalle' => trim(($u->cargo ?? '').($u->cedula ? " · C.C. {$u->cedula}" : ''), ' ·'), 'lugares' => $claves];
-        })->sortBy('nombre')->values()->all();
+    /** Si la persona está programada ese día en ese lugar de la línea (aunque su asignación sea en otro). */
+    private function programadaEn(OperacionLinea $op, int $persona, string $fecha, array $lugar): bool
+    {
+        return ProgramacionAsignacion::where('user_id', $persona)
+            ->whereHas('programacion', fn ($q) => $q->where('linea_servicio_id', $op->linea->id)->whereDate('fecha', $fecha)
+                ->where('empresa_id', $lugar['empresa_id'])->where('sede_id', $lugar['sede_id'])->where('sucursal_id', $lugar['sucursal_id']))
+            ->exists();
     }
 }

@@ -74,6 +74,8 @@ Route::middleware(['auth'])->group(function () {
     // Asignaciones: dónde presta el servicio cada persona, qué líneas hace allí y por cuánto tiempo
     Route::get('asignaciones', [AsignacionController::class, 'index'])->middleware('permiso:asignaciones.ver')->name('asignaciones.index');
     Route::post('asignaciones', [AsignacionController::class, 'store'])->middleware('permiso:asignaciones.crear')->name('asignaciones.store');
+    // Encontrar por su cédula exacta a alguien ya registrado en otra operación, para asignarlo a la propia
+    Route::post('asignaciones/vincular', [AsignacionController::class, 'vincular'])->middleware('permiso:asignaciones.crear')->name('asignaciones.vincular');
     Route::put('asignaciones/{asignacion}', [AsignacionController::class, 'update'])->middleware('permiso:asignaciones.editar')->name('asignaciones.update');
     Route::patch('asignaciones/{asignacion}/terminar', [AsignacionController::class, 'terminar'])->middleware('permiso:asignaciones.terminar')->name('asignaciones.terminar');
     Route::delete('asignaciones/{asignacion}', [AsignacionController::class, 'destroy'])->middleware('permiso:asignaciones.eliminar')->name('asignaciones.destroy');
@@ -132,7 +134,8 @@ Route::middleware(['auth'])->group(function () {
     Route::patch('informes/{informe}/observaciones', [InformeController::class, 'observaciones'])->middleware('permiso:informes.editar')->name('informes.observaciones');
     Route::patch('informes/{informe}/estado', [InformeController::class, 'estado'])->middleware('permiso:informes.cerrar')->name('informes.estado');
 
-    // Módulo 2: preliquidación de Drivin (subir → revisar → confirmar)
+    // Módulo 2: preliquidación de Drivin (subir → revisar → confirmar). Cada carga es de una operación: quien ve solo
+    // algunas empresas trabaja con las de la suya (ver CargaController)
     Route::get('cargas', [CargaController::class, 'index'])->middleware('permiso:cargas.ver')->name('cargas.index');
     Route::post('cargas', [CargaController::class, 'store'])->middleware('permiso:cargas.subir')->name('cargas.store');
     Route::get('cargas/{carga}', [CargaController::class, 'show'])->middleware('permiso:cargas.ver')->name('cargas.show');

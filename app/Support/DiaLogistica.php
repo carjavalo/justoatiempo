@@ -26,6 +26,8 @@ final class DiaLogistica
 
     private ?OperacionLogistica $op = null;
 
+    private ?bool $soloLoSuyo = null;
+
     /** Hoy en Colombia, como fecha (sin hora): se compara con fecha_operacion. */
     private function hoy(): Carbon
     {
@@ -45,10 +47,16 @@ final class DiaLogistica
         return $this->user->trabajaEn(LineaServicio::logistica());
     }
 
+    /** Si en logística ve solo lo suyo: el auxiliar, o quien en ella solo trabaja (OperacionLinea::soloLoSuyoEn). */
+    private function soloLoSuyo(): bool
+    {
+        return $this->soloLoSuyo ??= OperacionLinea::soloLoSuyoEn($this->user, LineaServicio::logistica());
+    }
+
     /** Quien ve la operación (no solo lo suyo) y tiene el permiso. */
     private function veLaOperacion(string $permiso): bool
     {
-        return $this->user->puede($permiso) && ! $this->user->soloLoSuyo() && $this->trabajaEnLaLinea();
+        return $this->user->puede($permiso) && $this->trabajaEnLaLinea() && ! $this->soloLoSuyo();
     }
 
     /**
@@ -62,7 +70,7 @@ final class DiaLogistica
             return null;
         }
 
-        if ($this->user->soloLoSuyo()) {
+        if ($this->soloLoSuyo()) {
             $suyas = Orden::where('auxiliar_id', $this->user->id);
             $fecha = $suyas->clone()->max('fecha_operacion');
             if (! $fecha) {
@@ -90,7 +98,7 @@ final class DiaLogistica
 
         return [
             'fecha' => $dia,
-            'propia' => $this->user->soloLoSuyo(),
+            'propia' => $this->soloLoSuyo(),
             'asignadas' => $asignadas,
             'efectividad' => $asignadas ? round((int) $t->aprobadas / $asignadas * 100, 2) : null,
             'meta' => $meta ? round($meta, 2) : null,
@@ -98,21 +106,27 @@ final class DiaLogistica
             'dias' => $dias,
             'reciente' => $dias <= ($hoy->isMonday() ? 2 : 1),
             'href' => match (true) {
-                $this->user->soloLoSuyo() => $this->user->puede('entregas.ver') ? route('mis-entregas', ['fecha' => $dia], false) : null,
+                $this->soloLoSuyo() => $this->user->puede('entregas.ver') ? route('mis-entregas', ['fecha' => $dia], false) : null,
                 $this->user->puede('informes.ver') => route('informes.index', ['fecha' => $dia], false),
                 default => null,
             },
         ];
     }
 
-    /** Las cargas de Drivin que esperan su confirmación (las revisa quien abre Cargas). */
+    /**
+     * Las cargas de Drivin que esperan su confirmación (las revisa quien abre Cargas): solo las de su operación, las
+     * mismas que ve en Cargas (cada carga es de una operación; las de otras empresas no se cuentan ni se nombran).
+     */
     public function cargas(): ?array
     {
         if (! $this->user->puede('cargas.ver')) {
             return null;
         }
 
-        return ['porConfirmar' => Carga::where('estado', EstadoCarga::EnRevision)->count(), 'href' => route('cargas.index', [], false)];
+        $porConfirmar = Carga::cabenEn($this->user->alcanceEn(LineaServicio::logistica()))
+            ->where('estado', EstadoCarga::EnRevision)->count();
+
+        return ['porConfirmar' => $porConfirmar, 'href' => route('cargas.index', [], false)];
     }
 
     /**

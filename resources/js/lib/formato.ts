@@ -1,6 +1,16 @@
 const numero = new Intl.NumberFormat('es-CO');
 const porcentaje1 = new Intl.NumberFormat('es-CO', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+/**
+ * Las sedes como opciones de un Selector. Dos empresas pueden tener una sede con el mismo nombre (las dos atienden a
+ * Falabella): si hay sedes de varias empresas, cada una dice de cuál, «TuGo (Ditransa)». Así se nombran en todas las
+ * pantallas (tablero, revisión de Drivin, seguimiento); conserva el orden en que llegan (por nombre de la sede).
+ */
+export function opcionesSede(sedes: { id: number; nombre: string; empresa?: string | null }[]): { valor: string; texto: string }[] {
+    const variasEmpresas = new Set(sedes.map((s) => s.empresa)).size > 1;
+    return sedes.map((s) => ({ valor: String(s.id), texto: variasEmpresas && s.empresa ? `${s.nombre} (${s.empresa})` : s.nombre }));
+}
+
 /** Las fechas llegan como "YYYY-MM-DD"; se interpretan en hora local para no correr el día. */
 export function aFecha(iso: string): Date {
     const [y, m, d] = iso.slice(0, 10).split('-').map(Number);

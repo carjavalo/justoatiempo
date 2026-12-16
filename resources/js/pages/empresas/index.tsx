@@ -1,4 +1,4 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { BarraFiltros, CampoBusqueda, FiltroLista, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
@@ -11,24 +11,27 @@ import {
     EncabezadoModulo,
     EstadoBadge,
     EstadoVacio,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
     Paginacion,
     SinResultados,
     Tabla,
 } from '@/components/admin/piezas';
+import { Building2, Plus } from '@/components/iconos';
+import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import InputError from '@/components/input-error';
 import { Input } from '@/components/ui/input';
 import { useBorrador } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import AppLayout from '@/layouts/app-layout';
 import { propsCampo, useFocoPrimerError } from '@/lib/formularios';
-import { digitoVerificacion, formatearNit, partesNit } from '@/lib/nit';
 import { iconoLinea } from '@/lib/iconos-linea';
+import { digitoVerificacion, formatearNit, partesNit } from '@/lib/nit';
 import { cn } from '@/lib/utils';
 import { type Paginado } from '@/types';
 import { Head, useForm } from '@inertiajs/react';
-import { Building2, Plus } from '@/components/iconos';
 import { type ReactNode, useState } from 'react';
 
 interface FilaEmpresa {
@@ -108,10 +111,14 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
     const nombresLineas = (ids: number[]) => lineas.filter((l) => ids.includes(l.id)).map((l) => l.nombre);
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('empresas.update', editando.id), opciones);
         else form.post(route('empresas.store'), opciones);
     };
@@ -186,8 +193,9 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
             href={puede('usuarios.ver') ? route('usuarios.index', { empresa: e.id }) : undefined}
         />
     );
-    const accionesDe = (e: FilaEmpresa) => (
+    const accionesDe = (e: FilaEmpresa, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={e.nombre}
             activo={e.activo}
             urlEstado={puede('empresas.estado') ? route('empresas.estado', e.id) : undefined}
@@ -255,7 +263,11 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                         ) : (
                             <>
                                 <div className="hidden lg:block">
-                                    <Tabla titulo="Empresas clientes" minimo="min-w-[760px]" columnas={['27%', '25%', '22%', '12%', '12%', '3.5rem']}>
+                                    <Tabla
+                                        titulo="Empresas clientes"
+                                        minimo="min-w-[852px]"
+                                        columnas={['22%', '20%', '18%', '11%', '11%', ANCHO_ACCIONES]}
+                                    >
                                         <thead className="text-muted-foreground border-b">
                                             <tr>
                                                 <th scope="col" className={claseTh}>
@@ -273,17 +285,14 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                                                 <th scope="col" className={claseTh}>
                                                     Usuarios
                                                 </th>
-                                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                                <th scope="col" className={claseTh}>
                                                     <span className="sr-only">Acciones</span>
                                                 </th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y">
                                             {empresas.data.map((e) => (
-                                                <tr
-                                                    key={e.id}
-                                                    className={cn('hover:bg-muted/40 transition-colors', !e.activo && 'text-muted-foreground')}
-                                                >
+                                                <FilaTabla key={e.id} activo={e.activo}>
                                                     <th scope="row" className={cn(claseTd, 'font-normal')}>
                                                         {empresaDe(e)}
                                                     </th>
@@ -291,23 +300,16 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                                                     <td className={claseTd}>{contactoDe(e)}</td>
                                                     <td className={claseTd}>{sedesDe(e)}</td>
                                                     <td className={claseTd}>{usuariosDe(e)}</td>
-                                                    <td className={cn(claseTd, 'text-right')}>{accionesDe(e)}</td>
-                                                </tr>
+                                                    <td className={claseTd}>{accionesDe(e)}</td>
+                                                </FilaTabla>
                                             ))}
                                         </tbody>
                                     </Tabla>
                                 </div>
-                                <ul
-                                    role="list"
-                                    aria-label="Empresas clientes"
-                                    className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden"
-                                >
+                                <ListaBloques titulo="Empresas clientes">
                                     {empresas.data.map((e) => (
-                                        <li key={e.id} className={cn('grid gap-3 px-4 py-4 sm:px-5', !e.activo && 'text-muted-foreground')}>
-                                            <div className="flex items-start justify-between gap-2">
-                                                <div className="min-w-0 flex-1">{empresaDe(e)}</div>
-                                                <div className="-mt-1 -mr-1">{accionesDe(e)}</div>
-                                            </div>
+                                        <FilaBloque key={e.id} activo={e.activo}>
+                                            {empresaDe(e)}
                                             <DatosBloque
                                                 datos={[
                                                     ['Líneas', lineasDe(e)],
@@ -316,9 +318,10 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                                                     ['Usuarios', usuariosDe(e)],
                                                 ]}
                                             />
-                                        </li>
+                                            {accionesDe(e, 'pie')}
+                                        </FilaBloque>
                                     ))}
-                                </ul>
+                                </ListaBloques>
                             </>
                         )}
 
@@ -340,7 +343,14 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                 focoAlCerrar={origen}
             >
                 <Campo id="nombre" etiqueta="Razón social" requerido error={form.errors.nombre}>
-                    <Input {...propsCampo('nombre', form.errors.nombre)} required autoComplete="organization" value={form.data.nombre} onChange={(e) => form.setData('nombre', e.target.value)} className="h-10 rounded-lg" />
+                    <Input
+                        {...propsCampo('nombre', form.errors.nombre)}
+                        required
+                        autoComplete="organization"
+                        value={form.data.nombre}
+                        onChange={(e) => form.setData('nombre', e.target.value)}
+                        className="h-10 rounded-lg"
+                    />
                 </Campo>
 
                 <Campo id="nit" etiqueta="NIT" ayuda={form.errors.nit ? undefined : <AyudaNit valor={form.data.nit} />} error={form.errors.nit}>
@@ -366,27 +376,34 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                     </p>
                     {/* Una sola lista, una línea por fila; la marcada, sombreada */}
                     <ul role="list" className="bg-card divide-y overflow-hidden rounded-xl border">
-                        {lineas.filter((l) => l.activa || editando?.lineas.includes(l.id)).map((l, i) => {
-                            const Icono = iconoLinea(l);
-                            // La primera casilla lleva el id "lineas" para recibir el foco si el campo tiene error
-                            const id = i === 0 ? 'lineas' : `linea-${l.id}`;
-                            const marcada = form.data.lineas.includes(l.id);
-                            return (
-                                <li
-                                    key={l.id}
-                                    className={cn(
-                                        'flex items-center gap-3 px-3.5 py-2.5 transition-colors',
-                                        marcada ? 'bg-secondary dark:bg-primary/10' : 'hover:bg-muted/50',
-                                    )}
-                                >
-                                    <Checkbox id={id} checked={marcada} onCheckedChange={(v) => alternarLinea(l.id, v === true)} aria-invalid={form.errors.lineas ? true : undefined} />
-                                    <Icono className="text-primary size-4 shrink-0" aria-hidden="true" />
-                                    <label htmlFor={id} className="flex-1 cursor-pointer text-sm">
-                                        {l.activa ? l.nombre : `${l.nombre} (inactiva)`}
-                                    </label>
-                                </li>
-                            );
-                        })}
+                        {lineas
+                            .filter((l) => l.activa || editando?.lineas.includes(l.id))
+                            .map((l, i) => {
+                                const Icono = iconoLinea(l);
+                                // La primera casilla lleva el id "lineas" para recibir el foco si el campo tiene error
+                                const id = i === 0 ? 'lineas' : `linea-${l.id}`;
+                                const marcada = form.data.lineas.includes(l.id);
+                                return (
+                                    <li
+                                        key={l.id}
+                                        className={cn(
+                                            'flex items-center gap-3 px-3.5 py-2.5 transition-colors',
+                                            marcada ? 'bg-secondary dark:bg-primary/10' : 'hover:bg-muted/50',
+                                        )}
+                                    >
+                                        <Checkbox
+                                            id={id}
+                                            checked={marcada}
+                                            onCheckedChange={(v) => alternarLinea(l.id, v === true)}
+                                            aria-invalid={form.errors.lineas ? true : undefined}
+                                        />
+                                        <Icono className="text-primary size-4 shrink-0" aria-hidden="true" />
+                                        <label htmlFor={id} className="flex-1 cursor-pointer text-sm">
+                                            {l.activa ? l.nombre : `${l.nombre} (inactiva)`}
+                                        </label>
+                                    </li>
+                                );
+                            })}
                     </ul>
                     <InputError id="lineas-error" message={form.errors.lineas} />
                 </fieldset>
@@ -394,14 +411,34 @@ export default function Empresas({ empresas, total, filtros, lineas }: Props) {
                 <fieldset className="grid gap-4">
                     <legend className="mb-3 text-sm leading-none font-semibold">Contacto principal</legend>
                     <Campo id="contacto_nombre" etiqueta="Nombre" error={form.errors.contacto_nombre}>
-                        <Input {...propsCampo('contacto_nombre', form.errors.contacto_nombre)} autoComplete="off" value={form.data.contacto_nombre} onChange={(e) => form.setData('contacto_nombre', e.target.value)} className="h-10 rounded-lg" />
+                        <Input
+                            {...propsCampo('contacto_nombre', form.errors.contacto_nombre)}
+                            autoComplete="off"
+                            value={form.data.contacto_nombre}
+                            onChange={(e) => form.setData('contacto_nombre', e.target.value)}
+                            className="h-10 rounded-lg"
+                        />
                     </Campo>
                     <div className="grid gap-4 sm:grid-cols-2">
                         <Campo id="contacto_email" etiqueta="Correo" error={form.errors.contacto_email}>
-                            <Input {...propsCampo('contacto_email', form.errors.contacto_email)} type="email" autoComplete="off" value={form.data.contacto_email} onChange={(e) => form.setData('contacto_email', e.target.value)} className="h-10 rounded-lg" />
+                            <Input
+                                {...propsCampo('contacto_email', form.errors.contacto_email)}
+                                type="email"
+                                autoComplete="off"
+                                value={form.data.contacto_email}
+                                onChange={(e) => form.setData('contacto_email', e.target.value)}
+                                className="h-10 rounded-lg"
+                            />
                         </Campo>
                         <Campo id="contacto_telefono" etiqueta="Teléfono" error={form.errors.contacto_telefono}>
-                            <Input {...propsCampo('contacto_telefono', form.errors.contacto_telefono)} type="tel" autoComplete="off" value={form.data.contacto_telefono} onChange={(e) => form.setData('contacto_telefono', e.target.value)} className="h-10 rounded-lg" />
+                            <Input
+                                {...propsCampo('contacto_telefono', form.errors.contacto_telefono)}
+                                type="tel"
+                                autoComplete="off"
+                                value={form.data.contacto_telefono}
+                                onChange={(e) => form.setData('contacto_telefono', e.target.value)}
+                                className="h-10 rounded-lg"
+                            />
                         </Campo>
                     </div>
                 </fieldset>
@@ -416,7 +453,17 @@ function AyudaNit({ valor }: { valor: string }) {
     const partes = partesNit(valor);
     if (!partes) return <>Usa solo números y, si quieres, un guion con el dígito de verificación.</>;
     const dv = digitoVerificacion(partes.numero);
-    if (partes.dv === null) return <>Dígito de verificación: {dv}. Se guardará como {formatearNit(`${partes.numero}-${dv}`)}.</>;
-    if (partes.dv !== dv) return <span className="text-warning font-medium">El dígito de verificación de {formatearNit(partes.numero)} es {dv}, no {partes.dv}.</span>;
+    if (partes.dv === null)
+        return (
+            <>
+                Dígito de verificación: {dv}. Se guardará como {formatearNit(`${partes.numero}-${dv}`)}.
+            </>
+        );
+    if (partes.dv !== dv)
+        return (
+            <span className="text-warning font-medium">
+                El dígito de verificación de {formatearNit(partes.numero)} es {dv}, no {partes.dv}.
+            </span>
+        );
     return <>NIT válido: {formatearNit(`${partes.numero}-${dv}`)}.</>;
 }

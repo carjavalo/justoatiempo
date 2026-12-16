@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\Asignacion;
 use App\Models\User;
+use Closure;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -15,9 +17,14 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class Carnet
 {
-    /** @param  string|null  $foto  dirección por la que quien mira puede ver la foto */
-    public static function datos(User $usuario, ?string $foto, ?string $arl = null): array
+    /**
+     * @param  string|null  $foto  dirección por la que quien mira puede ver la foto
+     * @param  User|null  $visor  quien mira (por defecto, quien entró): solo ve el lugar de las asignaciones que le tocan
+     */
+    public static function datos(User $usuario, ?string $foto, ?string $arl = null, ?User $visor = null): array
     {
+        $ve = self::queVe($usuario, $visor ?? auth()->user());
+
         return [
             'id' => $usuario->id,
             'nombres' => $usuario->nombres ?: Str::before($usuario->name, ' '),
@@ -25,9 +32,8 @@ class Carnet
                 ?: Str::after($usuario->name, ' '),
             'nombreCompleto' => $usuario->name,
             'cedula' => $usuario->cedula,
-            // Sin cargo escrito (usuarios de antes de que fuera obligatorio), el carnet lleva su rol
-            'cargo' => $usuario->cargo ?: $usuario->nombreRol(),
-            'tieneCargo' => filled($usuario->cargo),
+            // El cargo de los lugares que quien mira ve
+            ...self::cargo($usuario, $usuario->vigentes()->filter($ve)),
             // Donde el diseño traía el correo
             'rh' => $usuario->rh,
             'eps' => $usuario->eps,
@@ -35,7 +41,7 @@ class Carnet
             // No va en el carnet: con él se busca a la persona en Usuarios para completarle lo que falte
             'email' => $usuario->email,
             // Sus líneas de servicio van abajo en el carnet (la empresa no: cambia de cliente)
-            'asignaciones' => self::asignaciones($usuario),
+            'asignaciones' => self::asignaciones($usuario, $ve),
             'foto' => $foto,
             'arl' => $arl,
             'activo' => $usuario->activo,
@@ -48,6 +54,9 @@ class Carnet
      * Lo que ve quien escanea el QR (página pública, p. ej. la portería de un cliente): lo mismo que dice el carnet
      * (quién es, su cargo, su cédula, su RH, su EPS, su ARL y su línea, sin la empresa) más su certificado de ARL. Si
      * la persona ya no está activa solo se dice que el carnet no es vigente: no se muestran sus datos.
+     *
+     * El cargo es el general, el de su registro: quien escanea no ve ninguna operación, y los cargos de cada lugar
+     * dirían en cuántas trabaja y qué hace en cada una (p. ej. que coordina en otra empresa).
      */
     public static function verificacion(User $usuario): array
     {
@@ -61,13 +70,13 @@ class Carnet
             'vigente' => true,
             'nombre' => $usuario->name,
             'cedula' => $usuario->cedula,
-            'cargo' => $usuario->cargo ?: $usuario->nombreRol(),
+            'cargo' => $usuario->cargoGeneral(),
             // Lo mismo que el carnet: sin el correo ni la empresa
             'rh' => $usuario->rh,
             'eps' => $usuario->eps,
             'entidadArl' => $usuario->arl_entidad,
             // Las líneas de servicio que hace hoy, sin repetir
-            'lineas' => collect(self::asignaciones($usuario))->pluck('lineas')->flatten()->unique()->values()->all(),
+            'lineas' => $usuario->vigentes()->flatMap(fn (Asignacion $a) => $a->lineas->pluck('nombre'))->unique()->values()->all(),
             'foto' => $usuario->foto_path ? route('carnet.foto', ['codigo' => $codigo, 'v' => self::version($usuario->foto_path)]) : null,
             'arl' => $usuario->arl_path ? [
                 'url' => route('carnet.arl', ['codigo' => $codigo, 'v' => self::version($usuario->arl_path)]),
@@ -77,16 +86,58 @@ class Carnet
         ];
     }
 
-    /** @return list<array<string, mixed>> Sus asignaciones vigentes: empresa (o toda la línea), sede, sucursal, líneas y fin. */
-    private static function asignaciones(User $usuario): array
+    /**
+     * Qué asignaciones de la persona ve quien mira: la persona y quien lo ve todo, todas; quien gestiona una parte, las
+     * de lo que gestiona (no se entera de las otras empresas donde trabaja la persona ni de lo que hace allí).
+     *
+     * @return Closure(Asignacion): bool
+     */
+    private static function queVe(User $usuario, ?User $visor): Closure
     {
-        return $usuario->vigentes()->map(fn (Asignacion $a) => [
-            'empresa' => $a->empresa?->nombre,
-            'sede' => $a->sede?->nombre,
-            'sucursal' => $a->sucursal?->nombre,
-            'lineas' => $a->lineas->pluck('nombre')->all(),
-            'hasta' => $a->fecha_fin?->toDateString(),
-        ])->values()->all();
+        $veTodo = $visor === null || $visor->is($usuario) || $visor->sinLimites();
+
+        return fn (Asignacion $a) => $veTodo || $visor->veAsignacion($a);
+    }
+
+    /**
+     * Sus asignaciones vigentes: empresa (o toda la línea), sede, sucursal, líneas y fin. Todas cuentan para el carnet
+     * (sus líneas), pero el lugar solo va si quien mira ve esa asignación.
+     *
+     * @param  Closure(Asignacion): bool  $ve
+     * @return list<array{empresa: string|null, sede: string|null, sucursal: string|null, lineas: list<string>, hasta: string|null}>
+     */
+    private static function asignaciones(User $usuario, Closure $ve): array
+    {
+        return $usuario->vigentes()->map(function (Asignacion $a) use ($ve) {
+            $suya = $ve($a);
+
+            return [
+                'empresa' => $suya ? $a->empresa?->nombre : null,
+                'sede' => $suya ? $a->sede?->nombre : null,
+                'sucursal' => $suya ? $a->sucursal?->nombre : null,
+                'lineas' => $a->lineas->pluck('nombre')->all(),
+                'hasta' => $a->fecha_fin?->toDateString(),
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * El cargo del carnet: el de cada lugar donde trabaja hoy que quien mira ve (el de la asignación o, si no tiene, el
+     * suyo), sin repetir. Quien coordina en una empresa y es auxiliar en otra lleva los dos ("Coordinadora · Auxiliar
+     * logística") en su propio carnet; quien gestiona solo una de ellas ve el de la suya. Sin ninguno, su cargo general
+     * (o su rol, si no tiene uno escrito: usuarios de antes de que fuera obligatorio; `tieneCargo` avisa que falta).
+     *
+     * @param  EloquentCollection<int, Asignacion>  $asignaciones
+     * @return array{cargo: string, tieneCargo: bool}
+     */
+    private static function cargo(User $usuario, EloquentCollection $asignaciones): array
+    {
+        $cargos = $asignaciones->map(fn (Asignacion $a) => $a->cargoEfectivo($usuario))->unique()->values();
+
+        return [
+            'cargo' => $cargos->isEmpty() ? $usuario->cargoGeneral() : $cargos->implode(' · '),
+            'tieneCargo' => filled($usuario->cargo) || ($asignaciones->isNotEmpty() && $asignaciones->every(fn (Asignacion $a) => filled($a->cargo))),
+        ];
     }
 
     /** La versión en la dirección evita que el navegador muestre el archivo anterior tras reemplazarlo. */

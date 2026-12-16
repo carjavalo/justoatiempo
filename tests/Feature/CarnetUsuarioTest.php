@@ -3,8 +3,11 @@
 namespace Tests\Feature;
 
 use App\Enums\Rol;
+use App\Models\Asignacion;
 use App\Models\LineaServicio;
+use App\Models\RolUsuario;
 use App\Models\User;
+use App\Support\Permisos;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\UploadedFile;
@@ -34,7 +37,8 @@ class CarnetUsuarioTest extends TestCase
     private function datos(array $extra = []): array
     {
         return [
-            'nombres' => 'Johnny', 'primer_apellido' => 'Correa', 'email' => 'johnny@example.com', 'rol_id' => $this->rolBase(Rol::Coordinador),
+            // Con su cédula: al crearla es obligatoria
+            'nombres' => 'Johnny', 'primer_apellido' => 'Correa', 'cedula' => '1144777888', 'email' => 'johnny@example.com', 'rol_id' => $this->rolBase(Rol::Coordinador),
             'cargo' => 'Coordinador', 'linea_id' => LineaServicio::logistica()->id, 'password' => 'Clave-segura-1', ...$extra,
         ];
     }
@@ -322,6 +326,29 @@ class CarnetUsuarioTest extends TestCase
 
         $this->get('/carnet/'.str_repeat('x', 12))->assertNotFound();
         $this->get('/carnet/corto')->assertNotFound();
+    }
+
+    public function test_el_cargo_de_cada_lugar_solo_lo_ve_quien_ve_ese_lugar(): void
+    {
+        $ditransa = $this->empresa('Ditransa');
+        $sur = $this->empresa('Logística Sur');
+        $rol = RolUsuario::create([
+            'nombre' => 'Coordinación Ditransa', 'permisos' => ['usuarios.ver', 'tablero.ver', 'entregas.ver'],
+            'alcance' => Permisos::ALCANCE_ASIGNACION, 'activo' => true,
+        ]);
+        $coordinadora = User::factory()->create(['rol_id' => $rol->id, 'empresa_id' => $ditransa->id]);
+        // En Ditransa, con su cargo; en Logística Sur, con otro
+        $ana = User::factory()->create(['rol_id' => $this->rolConTablero()->id, 'cargo' => 'Auxiliar logística', 'empresa_id' => $ditransa->id]);
+        Asignacion::create(['user_id' => $ana->id, 'empresa_id' => $sur->id, 'cargo' => 'Supervisora de patio', 'fecha_inicio' => today()->subMonth()->toDateString(), 'duracion' => 'indefinida'])
+            ->lineas()->sync([LineaServicio::logistica()->id]);
+
+        // Quien gestiona solo Ditransa ve el cargo de allá: el carnet no le cuenta qué hace en la otra empresa
+        $this->actingAs($coordinadora)->get("/usuarios/{$ana->id}/carnet")->assertInertia(fn (Assert $p) => $p->where('persona.cargo', 'Auxiliar logística'));
+        // La administración y ella misma ven los dos
+        $this->actingAs($this->admin)->get("/usuarios/{$ana->id}/carnet")->assertInertia(fn (Assert $p) => $p->where('persona.cargo', 'Auxiliar logística · Supervisora de patio'));
+        $this->actingAs($ana)->get('/mi-carnet')->assertInertia(fn (Assert $p) => $p->where('persona.cargo', 'Auxiliar logística · Supervisora de patio'));
+        // Quien escanea el QR no ve ninguna operación: su cargo general
+        $this->get("/carnet/{$ana->carnet_codigo}")->assertInertia(fn (Assert $p) => $p->where('cargo', 'Auxiliar logística'));
     }
 
     public function test_cada_persona_ve_su_propia_arl(): void

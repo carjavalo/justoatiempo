@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AccionDesempeno;
+use App\Models\Asignacion;
 use App\Models\LineaServicio;
 use App\Models\NovedadLinea;
 use App\Models\Programacion;
@@ -43,9 +44,26 @@ class InformeLineaController extends Controller
         $siguiente = DB::query()->fromSub($fechas(), 'f')->where('fecha', '>', $fecha->toDateString())->min('fecha');
 
         $lugares = $jornada->lugares($op, $fecha, $fecha);
+        $personas = $lugares->flatMap(fn ($l) => $l['personas']->pluck('user_id'))->unique()->values();
+        // Las acciones del día de cada persona. En cada fila, las de ese lugar, las del lugar que lo contiene o que él
+        // contiene (la de una novedad de toda la empresa sale en la fila de su sede) y las que no tienen uno (las de antes
+        // de guardarlo). Quien ve a la persona en dos sedes no ve la acción de la una en la fila de la otra
         $acciones = AccionDesempeno::where('linea_servicio_id', $linea->id)->whereDate('fecha', $fecha)
-            ->whereIn('user_id', $lugares->flatMap(fn ($l) => $l['personas']->pluck('user_id')))
-            ->get()->groupBy('user_id');
+            ->whereIn('user_id', $personas)
+            // Las de lo que ve: no las que la otra empresa de la persona le registró
+            ->visiblesPara($request->user(), $op->alcance)
+            ->orderBy('id')
+            ->get()
+            ->groupBy('user_id');
+        $accionesEn = function (int $persona, Programacion $p) use ($acciones) {
+            $lugar = [$p->empresa_id, $p->sede_id, $p->sucursal_id];
+
+            return ($acciones[$persona] ?? collect())->filter(fn (AccionDesempeno $a) => $a->empresa_id === null
+                || Asignacion::abarca([$a->empresa_id, $a->sede_id, $a->sucursal_id], $lugar)
+                || Asignacion::abarca($lugar, [$a->empresa_id, $a->sede_id, $a->sucursal_id]))->values();
+        };
+        // Su cargo en ese lugar (el de su asignación allí), no el general
+        $cargos = OperacionLinea::cargos($linea, $personas);
 
         return Inertia::render('lineas/informe', [
             'linea' => ['id' => $linea->id, 'slug' => $linea->slug, 'nombre' => $linea->nombre, 'icono' => $linea->icono],
@@ -83,14 +101,14 @@ class InformeLineaController extends Controller
                 'personas' => $l['personas']->map(fn (ProgramacionAsignacion $a) => [
                     'id' => $a->id,
                     'nombre' => $a->persona?->name ?? 'Persona eliminada',
-                    'cargo' => $a->persona?->cargo,
+                    'cargo' => $cargos($a->persona?->id, $l['programacion']->empresa_id, $l['programacion']->sede_id, $l['programacion']->sucursal_id),
                     'turno' => $a->hora_entrada ? substr($a->hora_entrada, 0, 5).($a->hora_salida ? ' a '.substr($a->hora_salida, 0, 5) : '') : null,
                     'asistencia' => $a->asistencia?->value,
                     'asistenciaTexto' => $a->asistencia?->label(),
                     'llegada' => $a->hora_llegada ? substr($a->hora_llegada, 0, 5) : null,
                     'observacion' => $a->observacion,
                     'novedades' => $l['novedades']->where('user_id', $a->user_id)->map(fn (NovedadLinea $n) => "{$n->tipo}: {$n->descripcion}")->values(),
-                    'acciones' => ($acciones[$a->user_id] ?? collect())->map(fn (AccionDesempeno $x) => $x->tipo->label())->values(),
+                    'acciones' => $accionesEn($a->user_id, $l['programacion'])->map(fn (AccionDesempeno $x) => $x->tipo->label())->values(),
                 ])->values(),
                 // Las novedades del lugar que no son de una persona programada
                 'novedades' => $l['novedades']->reject(fn (NovedadLinea $n) => $n->user_id && $l['personas']->contains('user_id', $n->user_id))

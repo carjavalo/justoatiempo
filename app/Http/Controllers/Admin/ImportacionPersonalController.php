@@ -143,19 +143,32 @@ class ImportacionPersonalController extends Controller
         $r = $this->importador->importar($analisis, $rol, $yo, $acceso);
         $this->descartarArchivo($request);
 
+        // Quien vuelve tras eliminarse cuenta como nueva en el archivo, pero no es una persona nueva
+        $nuevas = $r['nuevas'] - $r['reincorporadas'];
         $partes = array_filter([
-            $r['nuevas'] ? ($r['nuevas'] === 1 ? '1 persona nueva' : "{$r['nuevas']} personas nuevas") : null,
+            $nuevas ? ($nuevas === 1 ? '1 persona nueva' : "{$nuevas} personas nuevas") : null,
+            $r['reincorporadas'] ? ($r['reincorporadas'] === 1 ? '1 volvió con su historial' : "{$r['reincorporadas']} volvieron con su historial") : null,
             $r['completadas'] ? ($r['completadas'] === 1 ? 'se completaron los datos de 1 persona' : "se completaron los datos de {$r['completadas']} personas") : null,
             $r['otraEmpresa'] ? ($r['otraEmpresa'] === 1 ? '1 persona ya registrada quedó también en otra empresa' : "{$r['otraEmpresa']} personas ya registradas quedaron también en otra empresa") : null,
         ]);
         $asignadas = $r['asignadas'] ? ' '.($r['asignadas'] === 1 ? 'Una quedó asignada a su empresa.' : "{$r['asignadas']} quedaron asignadas a su empresa.") : '';
         $asignadas .= $r['sinAsignar'] ? ' '.($r['sinAsignar'] === 1 ? 'Una quedó sin asignar: asígnala en Asignaciones.' : "{$r['sinAsignar']} quedaron sin asignar: asígnalas en Asignaciones.") : '';
 
+        // Cómo entran quienes se registraron o volvieron con este archivo (las que ya estaban siguen como estaban)
+        $quienes = match (true) {
+            $r['reincorporadas'] === 0 => 'Las personas nuevas',
+            $nuevas === 0 => 'Quienes volvieron',
+            default => 'Quienes se registraron o volvieron',
+        };
+        $comoEntran = match (true) {
+            $r['nuevas'] === 0 => '',
+            $acceso => " {$quienes} entran con su cédula y el código inicial que ves en esta lista: entrégale a cada una el suyo.",
+            default => " {$quienes} tienen su carnet y no entran a la plataforma.",
+        };
+
         // Con acceso, la lista abre en quienes tienen un código inicial por entregar
         return to_route('usuarios.index', $acceso ? ($r['nuevas'] ? ['acceso' => 'codigo'] : []) : ['acceso' => 'sin'])
-            ->with('success', 'Personal importado: '.implode(' y ', $partes).'.'.$asignadas.($acceso
-                ? ($r['nuevas'] ? ' Las personas nuevas entran con su cédula y el código inicial que ves en esta lista: entrégale a cada una el suyo.' : '')
-                : ' Las personas nuevas tienen su carnet y no entran a la plataforma.'));
+            ->with('success', 'Personal importado: '.collect($partes)->join(', ', ' y ').'.'.$asignadas.$comoEntran);
     }
 
     public function descartar(Request $request): RedirectResponse

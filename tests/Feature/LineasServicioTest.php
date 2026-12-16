@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\EstadoCarga;
 use App\Enums\EstadoOrden;
 use App\Enums\Rol;
 use App\Enums\TipoAccion;
@@ -174,10 +175,12 @@ class LineasServicioTest extends TestCase
         $this->actingAs($deSede)->get("/lineas/logisticos?sede={$sodimac->id}")
             ->assertInertia(fn (Assert $p) => $p->has('sedes', 1)->where('filtros.sede', $tugo->id)->where('kpis.asignadas', 7)->where('alcanceFijo', 'Ditransa · TuGo'));
 
-        // Asignado a la sucursal: solo su sucursal
+        // Asignado a la sucursal: solo su sucursal. Abre Cargas (cada carga es de una operación: sube las de la suya),
+        // pero no la auditoría, que reúne todas las empresas
         $deSucursal = User::factory()->coordinador()->create(['empresa_id' => $tugo->empresa_id, 'sede_id' => $tugo->id, 'sucursal_id' => $caliSur->id]);
         $this->actingAs($deSucursal)->get('/lineas/logisticos')
-            ->assertInertia(fn (Assert $p) => $p->where('kpis.asignadas', 3)->where('alcanceFijo', 'Ditransa · TuGo · Cali Sur')->where('auth.permisos', fn ($permisos) => ! collect($permisos)->contains('cargas.ver')));
+            ->assertInertia(fn (Assert $p) => $p->where('kpis.asignadas', 3)->where('alcanceFijo', 'Ditransa · TuGo · Cali Sur')
+                ->where('auth.permisos', fn ($permisos) => collect($permisos)->contains('cargas.ver') && ! collect($permisos)->contains('auditoria.ver')));
     }
 
     public function test_con_alcance_fijo_no_se_ven_acciones_ni_cargas_de_otras_operaciones(): void
@@ -187,13 +190,21 @@ class LineasServicioTest extends TestCase
         $ajeno = User::factory()->sinAcceso()->create(['cedula' => '999', 'nombres' => 'Ajeno', 'primer_apellido' => 'A Ditransa', 'linea_servicio_id' => null]);
         AccionDesempeno::create(['user_id' => $ajeno->id, 'linea_servicio_id' => LineaServicio::logistica()->id, 'fecha' => '2026-10-02', 'tipo' => TipoAccion::LlamadoAtencion, 'descripcion' => 'Llegó tarde a otra operación']);
 
+        // Una carga en revisión de otra empresa (y la de todas las operaciones que deja $this->ordenes) no se cuenta
+        $carga = fn (Empresa $empresa, string $hash) => Carga::create(['archivo_nombre' => "{$hash}.xlsx", 'archivo_path' => $hash, 'archivo_hash' => str_repeat($hash, 64), 'estado' => EstadoCarga::EnRevision, 'empresa_id' => $empresa->id]);
+        $carga($this->empresa('Logística Sur'), 'f');
+
         $deDitransa = User::factory()->coordinador()->create(['empresa_id' => $tugo->empresa_id]);
         $this->actingAs($deDitransa)->get('/lineas/logisticos')
-            ->assertInertia(fn (Assert $p) => $p->has('acciones', 0)->where('dia.cargas', null));
+            ->assertInertia(fn (Assert $p) => $p->has('acciones', 0)->where('dia.cargas.porConfirmar', 0)->where('dia.cargas.href', '/cargas'));
 
-        // El personal propio sí ve las acciones generales y las cargas de Drivin (que mezclan empresas)
+        // La de su empresa, sí
+        $carga($tugo->empresa, 'e');
+        $this->actingAs($deDitransa)->get('/lineas/logisticos')->assertInertia(fn (Assert $p) => $p->where('dia.cargas.porConfirmar', 1));
+
+        // El personal propio ve las acciones generales y las cargas de todas las operaciones
         $this->actingAs(User::factory()->coordinador()->create())->get('/lineas/logisticos')
-            ->assertInertia(fn (Assert $p) => $p->has('acciones', 1)->where('dia.cargas.href', '/cargas'));
+            ->assertInertia(fn (Assert $p) => $p->has('acciones', 1)->where('dia.cargas.porConfirmar', 3));
     }
 
     public function test_el_personal_propio_con_sucursal_propia_ve_toda_la_linea(): void

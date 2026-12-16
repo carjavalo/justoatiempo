@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Enums\Rol;
+use App\Models\Asignacion;
+use App\Models\Bitacora;
 use App\Models\Carga;
 use App\Models\Empresa;
 use App\Models\InformeDiario;
@@ -64,18 +66,36 @@ class PersonalTest extends TestCase
         $this->assertSame(['317 766 6236', 'Cali', '2004-04-15', '2026-03-10'], [$cristian->telefono, $cristian->ciudad, $cristian->fecha_nacimiento->toDateString(), $cristian->fecha_ingreso->toDateString()]);
         $this->assertNotNull($cristian->carnet_codigo);
 
-        // Sin acceso, la cédula es obligatoria: es la que lo identifica
-        $this->actingAs($this->admin)->post('/usuarios', $this->datos(['cedula' => '']))
-            ->assertSessionHasErrors(['cedula' => 'Escribe la cédula: sin acceso a la plataforma, es la que identifica a la persona.']);
-        // Con acceso, sin cédula: el correo (la contraseña puede quedar en blanco: recibe un código inicial)
-        $this->actingAs($this->admin)->post('/usuarios', $this->datos(['cedula' => '', 'acceso' => true]))
-            ->assertSessionHasErrors(['email' => 'Escribe el correo o la cédula: con uno de los dos entra a la plataforma.'])
-            ->assertSessionDoesntHaveErrors('password');
         // Con acceso y cédula, sin correo ni contraseña: entra con su cédula y un código inicial (no su cédula)
         $this->actingAs($this->admin)->post('/usuarios', $this->datos(['cedula' => '222333', 'acceso' => true]))->assertSessionHasNoErrors();
         $nuevo = User::where('cedula', '222333')->sole();
         $this->assertTrue($nuevo->acceso && $nuevo->debe_cambiar_contrasena && Hash::check($nuevo->codigo_inicial, $nuevo->password));
         $this->assertFalse(Hash::check('222333', $nuevo->password));
+    }
+
+    public function test_la_cedula_es_obligatoria_al_crear_y_no_bloquea_a_quien_se_registro_sin_ella(): void
+    {
+        // Al crearla, tenga o no acceso: con ella no se registra dos veces a la misma persona. Con acceso no se pide
+        // además el correo (entra con su cédula) ni la contraseña (recibe un código inicial)
+        foreach ([false, true] as $acceso) {
+            $this->actingAs($this->admin)->post('/usuarios', $this->datos(['cedula' => '', 'acceso' => $acceso, 'email' => $acceso ? 'sin-cedula@example.com' : '']))
+                ->assertSessionHasErrors(['cedula' => 'Escribe su cédula: con ella no se registra dos veces a la misma persona.'])
+                ->assertSessionDoesntHaveErrors(['email', 'password']);
+        }
+        $this->assertDatabaseMissing('users', ['email' => 'sin-cedula@example.com']);
+
+        // Quien se registró antes sin cédula (entra con su correo) se sigue editando sin ella
+        $marta = User::factory()->create(['nombres' => 'Marta', 'primer_apellido' => 'Lozano', 'email' => 'marta@example.com', 'cedula' => null, 'rol_id' => $this->rolBase(Rol::Auxiliar)]);
+        $edicion = fn (array $cambios) => $this->datos(['nombres' => 'Marta', 'primer_apellido' => 'Lozano', 'cedula' => '', 'acceso' => true, 'email' => 'marta@example.com', ...$cambios]);
+        $this->actingAs($this->admin)->put("/usuarios/{$marta->id}", $edicion(['telefono' => '3001112233']))->assertSessionHasNoErrors();
+        $this->assertSame(['3001112233', null], [$marta->fresh()->telefono, $marta->fresh()->cedula]);
+        // Pero sin cédula entra con su correo: no se le quita
+        $this->actingAs($this->admin)->put("/usuarios/{$marta->id}", $edicion(['email' => '']))
+            ->assertSessionHasErrors(['email' => 'Escribe el correo o la cédula: con uno de los dos entra a la plataforma.']);
+        // Y sin acceso, la cédula es la que la identifica
+        $this->actingAs($this->admin)->put("/usuarios/{$marta->id}", $edicion(['acceso' => false]))
+            ->assertSessionHasErrors(['cedula' => 'Escribe la cédula: sin acceso a la plataforma, es la que identifica a la persona.']);
+        $this->assertTrue($marta->fresh()->acceso);
     }
 
     public function test_sin_acceso_no_ingresa_ni_recibe_una_contrasena(): void
@@ -188,6 +208,95 @@ class PersonalTest extends TestCase
         (new Xlsx($libro))->save($ruta);
 
         return new UploadedFile($ruta, 'AUXILIARES ACTIVOS.xlsx', null, null, true);
+    }
+
+    public function test_los_cambios_de_rol_cargo_acceso_y_estado_quedan_en_la_bitacora(): void
+    {
+        $this->actingAs($this->admin)->post('/usuarios', $this->datos())->assertSessionHasNoErrors();
+        $cristian = User::where('cedula', '1061428366')->sole();
+        $rastros = fn () => Bitacora::where('accion', 'editada')->where('modelo_tipo', User::class)->where('modelo_id', $cristian->id)->orderBy('id')->get();
+
+        // Sin cambios en lo que decide qué puede hacer: nada
+        $this->actingAs($this->admin)->put("/usuarios/{$cristian->id}", $this->datos(['telefono' => '3001112233']))->assertSessionHasNoErrors();
+        $this->assertCount(0, $rastros());
+
+        $this->actingAs($this->admin)->put("/usuarios/{$cristian->id}", $this->datos([
+            'cargo' => 'Conductor', 'rol_id' => $this->rolConTablero()->id, 'acceso' => true, 'email' => 'cristian@example.com', 'password' => 'Clave-segura-1',
+        ]))->assertSessionHasNoErrors();
+        $rastro = $rastros()->sole();
+        $this->assertSame(['antes' => 'Auxiliar logístico', 'despues' => 'Conductor'], $rastro->cambios['cargo']);
+        $this->assertSame(['antes' => RolUsuario::findOrFail($this->rolBase(Rol::Auxiliar))->nombre, 'despues' => 'Auxiliar con tablero'], $rastro->cambios['rol']);
+        $this->assertSame(['antes' => false, 'despues' => true], $rastro->cambios['acceso']);
+        $this->assertArrayNotHasKey('activo', $rastro->cambios);
+        // Nada sensible
+        $this->assertStringNotContainsString('Clave-segura-1', json_encode($rastro->cambios));
+        $this->assertEmpty(array_intersect(['password', 'codigo_inicial'], array_keys($rastro->cambios)));
+
+        $this->actingAs($this->admin)->patch("/usuarios/{$cristian->id}/estado", ['activo' => false])->assertSessionHas('success');
+        $this->assertSame(['antes' => true, 'despues' => false], $rastros()->last()->cambios['activo']);
+    }
+
+    public function test_si_otra_persona_toma_la_cedula_al_mismo_tiempo_se_avisa_sin_fallar(): void
+    {
+        // Otro registro con la misma cédula entra justo después de la revisión: el índice único rechaza este
+        $colada = false;
+        User::creating(function (User $nueva) use (&$colada) {
+            if (! $colada && $nueva->cedula === '1061428366') {
+                $colada = true;
+                User::factory()->sinAcceso()->create(['cedula' => '1061428366', 'linea_servicio_id' => null]);
+            }
+        });
+
+        $this->actingAs($this->admin)->post('/usuarios', $this->datos())->assertSessionHasErrors(['cedula' => 'Ya hay un usuario con esta cédula.']);
+        $this->assertTrue($colada);
+        $this->assertSame(1, User::where('cedula', '1061428366')->count());
+    }
+
+    public function test_al_importar_quien_vuelve_no_cuenta_como_persona_nueva_y_no_reescribe_su_historia(): void
+    {
+        $ditransa = $this->empresa('Ditransa');
+        $logistica = LineaServicio::logistica()->id;
+        // Trabajó en Ditransa hasta hace dos meses y se eliminó
+        $rosa = User::factory()->sinAcceso()->create(['cedula' => '1144203581', 'nombres' => 'Rosa', 'primer_apellido' => 'Plaza', 'linea_servicio_id' => null]);
+        $antes = Asignacion::create([
+            'user_id' => $rosa->id, 'empresa_id' => $ditransa->id, 'fecha_inicio' => today()->subYears(2), 'fecha_fin' => today()->subMonths(2), 'duracion' => 'fechas',
+        ]);
+        $antes->lineas()->sync([$logistica]);
+        $rosa->delete();
+        // El archivo trae su primer ingreso, de antes de esa asignación
+        $archivo = $this->excelPersonal([
+            [1, 1144203581, 'ROSA', '', 'PLAZA', '', 'AUXILIAR LOGISTICO', 'DITRANSA', 'CALI', null, null, null, today()->subYears(3)->toDateString()],
+            [2, 1144203582, 'SARA', '', 'PLAZA', '', 'AUXILIAR LOGISTICO', 'DITRANSA', 'CALI', null, null, null, today()->subMonth()->toDateString()],
+        ]);
+        $this->actingAs($this->admin)->post('/usuarios/importar', ['archivo' => $archivo])->assertRedirect('/usuarios/importar');
+        $token = pathinfo(Storage::files('importaciones')[0], PATHINFO_FILENAME);
+
+        $this->post('/usuarios/importar/confirmar', ['token' => $token, 'rol_id' => $this->rolBase(Rol::Auxiliar)])
+            ->assertSessionHas('success', fn (string $m) => str_starts_with($m, 'Personal importado: 1 persona nueva y 1 volvió con su historial.')
+                && str_contains($m, 'Quienes se registraron o volvieron entran con su cédula y el código inicial'));
+        $this->assertNull($rosa->fresh()->deleted_at);
+
+        // Quien vuelve queda asignada desde hoy: desde su primer ingreso se cruzaría con lo que ya terminó
+        $nueva = $rosa->asignaciones()->whereKeyNot($antes->id)->sole();
+        $this->assertSame(today()->toDateString(), $nueva->fecha_inicio->toDateString());
+        $this->assertSame(today()->subMonths(2)->toDateString(), $antes->fresh()->fecha_fin->toDateString());
+        $this->assertCount(0, Asignacion::cruces($rosa->id, $nueva->lugarIds(), [$logistica], $nueva->fecha_inicio, null, [$nueva->id]));
+        // La persona nueva, desde su ingreso
+        $this->assertSame(today()->subMonth()->toDateString(), User::where('cedula', '1144203582')->sole()->asignaciones()->sole()->fecha_inicio->toDateString());
+    }
+
+    public function test_si_solo_vuelven_personas_el_aviso_no_las_llama_nuevas(): void
+    {
+        $this->empresa('Ditransa');
+        $rosa = User::factory()->sinAcceso()->create(['cedula' => '1144203583', 'nombres' => 'Rosa', 'primer_apellido' => 'Plaza', 'linea_servicio_id' => null]);
+        $rosa->delete();
+        $this->actingAs($this->admin)->post('/usuarios/importar', ['archivo' => $this->excelPersonal([
+            [1, 1144203583, 'ROSA', '', 'PLAZA', '', 'AUXILIAR LOGISTICO', 'DITRANSA', 'CALI', null, null, null, null],
+        ])]);
+        $token = pathinfo(Storage::files('importaciones')[0], PATHINFO_FILENAME);
+
+        $this->post('/usuarios/importar/confirmar', ['token' => $token, 'rol_id' => $this->rolBase(Rol::Auxiliar), 'acceso' => false])
+            ->assertSessionHas('success', fn (string $m) => str_ends_with($m, 'Quienes volvieron tienen su carnet y no entran a la plataforma.') && ! str_contains($m, 'personas nuevas'));
     }
 
     public function test_importa_el_excel_del_personal(): void

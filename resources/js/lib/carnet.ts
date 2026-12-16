@@ -56,7 +56,10 @@ export interface DatosCarnet {
     eps: string | null;
     /** La ARL a la que está afiliada ("SURA"). */
     entidadArl: string | null;
-    /** Dónde presta el servicio hoy: cada asignación vigente con su empresa (sin empresa: toda la línea), sede, sucursal y líneas. */
+    /**
+     * Dónde presta el servicio hoy: cada asignación vigente con sus líneas y su fin. El lugar (empresa, sin empresa toda
+     * la línea, sede y sucursal) solo llega si quien mira ve esa asignación; el carnet no lo dibuja.
+     */
     asignaciones: { empresa: string | null; sede: string | null; sucursal: string | null; lineas: string[]; hasta: string | null }[];
     /** Dirección de la foto (fondo blanco o sin fondo), si la tiene. */
     foto: string | null;
@@ -202,7 +205,9 @@ function dibujarSalud(ctx: CanvasRenderingContext2D, datos: DatosCarnet) {
     ctx.fill();
     ctx.restore();
 
-    partesSalud(datos).forEach((partes, i) => escribirPares(ctx, partes, { x: SALUD.x, y: SALUD.renglones[i], ancho: SALUD.ancho, tamano: SALUD.tamano }, EN_BLANCO));
+    partesSalud(datos).forEach((partes, i) =>
+        escribirPares(ctx, partes, { x: SALUD.x, y: SALUD.renglones[i], ancho: SALUD.ancho, tamano: SALUD.tamano }, EN_BLANCO),
+    );
 }
 
 /** Las líneas de servicio que hace hoy, sin repetir: "SERVICIOS LOGÍSTICOS · ASEO GENERAL". */

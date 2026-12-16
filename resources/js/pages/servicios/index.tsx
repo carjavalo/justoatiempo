@@ -1,7 +1,19 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
-import { claseTd, claseTh, contenedorModulo, ConteoEnlace, DatosBloque, EncabezadoModulo, EstadoBadge, Tabla } from '@/components/admin/piezas';
+import {
+    claseTd,
+    claseTh,
+    contenedorModulo,
+    ConteoEnlace,
+    DatosBloque,
+    EncabezadoModulo,
+    EstadoBadge,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
+    Tabla,
+} from '@/components/admin/piezas';
 import { Plus } from '@/components/iconos';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
@@ -60,10 +72,14 @@ export default function Servicios({ lineas }: Props) {
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('servicios.update', editando.id), opciones);
         else form.post(route('servicios.store'), opciones);
     };
@@ -109,8 +125,9 @@ export default function Servicios({ lineas }: Props) {
         />
     );
     // Sin enlaces: la línea ya está en el menú lateral y sus asignaciones, en el número de personal
-    const accionesDe = (l: FilaLinea) => (
+    const accionesDe = (l: FilaLinea, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={l.nombre}
             activo={l.activa}
             // Logística no se desactiva: de ella dependen las herramientas de Drivin
@@ -146,7 +163,7 @@ export default function Servicios({ lineas }: Props) {
 
                 {/* Desde 1024 px, la tabla; debajo, un bloque por línea (nada se desplaza de lado) */}
                 <div className="hidden lg:block">
-                    <Tabla titulo="Líneas de servicio" minimo="min-w-[720px]" columnas={['62%', '15%', '15%', '3.5rem']}>
+                    <Tabla titulo="Líneas de servicio" minimo="min-w-[812px]" columnas={['55%', '13%', '13%', ANCHO_ACCIONES]}>
                         <thead className="text-muted-foreground border-b">
                             <tr>
                                 <th scope="col" className={claseTh}>
@@ -158,45 +175,39 @@ export default function Servicios({ lineas }: Props) {
                                 <th scope="col" className={claseTh}>
                                     Personal hoy
                                 </th>
-                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                <th scope="col" className={claseTh}>
                                     <span className="sr-only">Acciones</span>
                                 </th>
                             </tr>
                         </thead>
                         <tbody className="divide-y">
                             {lineas.map((l) => (
-                                <tr key={l.id} className={cn('hover:bg-muted/40 transition-colors', !l.activa && 'text-muted-foreground')}>
+                                <FilaTabla key={l.id} activo={l.activa}>
                                     <th scope="row" className={cn(claseTd, 'font-normal')}>
                                         {lineaDe(l)}
                                     </th>
                                     <td className={claseTd}>{empresasDe(l)}</td>
                                     <td className={claseTd}>{personasDe(l)}</td>
-                                    <td className={cn(claseTd, 'text-right')}>{accionesDe(l)}</td>
-                                </tr>
+                                    <td className={claseTd}>{accionesDe(l)}</td>
+                                </FilaTabla>
                             ))}
                         </tbody>
                     </Tabla>
                 </div>
-                <ul
-                    role="list"
-                    aria-label="Líneas de servicio"
-                    className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden"
-                >
+                <ListaBloques titulo="Líneas de servicio">
                     {lineas.map((l) => (
-                        <li key={l.id} className={cn('grid gap-3 px-4 py-4 sm:px-5', !l.activa && 'text-muted-foreground')}>
-                            <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 flex-1">{lineaDe(l)}</div>
-                                <div className="-mt-1 -mr-1">{accionesDe(l)}</div>
-                            </div>
+                        <FilaBloque key={l.id} activo={l.activa}>
+                            {lineaDe(l)}
                             <DatosBloque
                                 datos={[
                                     ['Empresas', empresasDe(l)],
                                     ['Personal hoy', personasDe(l)],
                                 ]}
                             />
-                        </li>
+                            {accionesDe(l, 'pie')}
+                        </FilaBloque>
                     ))}
-                </ul>
+                </ListaBloques>
             </div>
 
             <FormularioLateral

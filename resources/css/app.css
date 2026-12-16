@@ -376,6 +376,30 @@ body::-webkit-scrollbar-track {
     opacity: 0.38;
 }
 
+/*
+ * Columna de acciones de una tabla (ANCHO_ACCIONES en components/admin/acciones.tsx), con el criterio de puntero de sus
+ * botones (segun-puntero.tsx). Con mouse, solo los íconos: tres de 36 px, dos separaciones de 4 y el relleno de la
+ * celda (12 + 20); con el ⋯, uno y una separación más. Con el dedo (o sin puntero), cada acción con su palabra, todas
+ * en una fila: Editar, Desactivar y Eliminar (82 + 110 + 94 px medidos con la fuente de la marca), sus separaciones, el
+ * relleno y un margen por si otro sistema dibuja la letra un poco más ancha; con el ⋯ (40 px), uno y una separación
+ * más. --extra-columna-acciones (y -mas, con el ⋯) es lo que la columna crece con el dedo, 0 con mouse: la Tabla
+ * (components/admin/piezas.tsx) lo suma sola a su mínimo, para que las demás columnas no se aprieten (las tablas se
+ * desplazan de lado).
+ */
+:root {
+    --ancho-columna-acciones: 20.75rem;
+    --ancho-columna-acciones-mas: 23.5rem;
+    --extra-columna-acciones: calc(var(--ancho-columna-acciones) - 9.25rem);
+    --extra-columna-acciones-mas: calc(var(--ancho-columna-acciones-mas) - 11.75rem);
+}
+
+@media (pointer: fine) {
+    :root {
+        --ancho-columna-acciones: 9.25rem;
+        --ancho-columna-acciones-mas: 11.75rem;
+    }
+}
+
 @layer utilities {
     /* Columnas numéricas alineadas en tablas y ejes */
     .tabular {

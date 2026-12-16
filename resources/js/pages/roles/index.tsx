@@ -1,8 +1,23 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { BarraFiltros, CampoBusqueda, FiltroLista, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
-import { claseTd, claseTh, ConteoEnlace, contenedorModulo, EncabezadoModulo, EstadoBadge, EstadoVacio, Paginacion, SinResultados, Tabla } from '@/components/admin/piezas';
+import {
+    claseTd,
+    claseTh,
+    contenedorModulo,
+    ConteoEnlace,
+    DatosBloque,
+    EncabezadoModulo,
+    EstadoBadge,
+    EstadoVacio,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
+    Paginacion,
+    SinResultados,
+    Tabla,
+} from '@/components/admin/piezas';
 import { Hammer, Lock, Plus, ShieldCheck, UserCheck } from '@/components/iconos';
 import InputError from '@/components/input-error';
 import { Selector } from '@/components/selector';
@@ -110,10 +125,14 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('roles.update', editando.id), opciones);
         else form.post(route('roles.store'), opciones);
     };
@@ -205,8 +224,9 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
             href={puede('usuarios.ver') ? route('usuarios.index', { rol: r.id }) : undefined}
         />
     );
-    const accionesDe = (r: FilaRol) => (
+    const accionesDe = (r: FilaRol, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={r.nombre}
             activo={r.activo}
             // Los roles base siempre están disponibles; nadie toca un rol con más permisos que el suyo
@@ -296,7 +316,10 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
                                     etiqueta="Qué ve de la operación"
                                     valor={valores.alcance}
                                     onCambio={(v) => cambiar('alcance', v)}
-                                    opciones={[{ valor: '', texto: 'Cualquier alcance' }, ...alcances.map((a) => ({ valor: a.valor, texto: a.label }))]}
+                                    opciones={[
+                                        { valor: '', texto: 'Cualquier alcance' },
+                                        ...alcances.map((a) => ({ valor: a.valor, texto: a.label })),
+                                    ]}
                                 />
                                 <FiltroLista
                                     id="filtro-estado"
@@ -317,7 +340,11 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
                         ) : (
                             <>
                                 <div className="hidden lg:block">
-                                    <Tabla titulo="Roles de la empresa" minimo="min-w-[720px]" columnas={['36%', '34%', '15%', '15%', '3.5rem']}>
+                                    <Tabla
+                                        titulo="Roles de la empresa"
+                                        minimo="min-w-[812px]"
+                                        columnas={['29%', '28%', '12%', '12%', ANCHO_ACCIONES]}
+                                    >
                                         <thead className="text-muted-foreground border-b">
                                             <tr>
                                                 <th scope="col" className={claseTh}>
@@ -332,58 +359,45 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
                                                 <th scope="col" className={claseTh}>
                                                     Usuarios
                                                 </th>
-                                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                                <th scope="col" className={claseTh}>
                                                     <span className="sr-only">Acciones</span>
                                                 </th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y">
                                             {roles.data.map((r) => (
-                                                <tr key={r.id} className={cn('hover:bg-muted/40 transition-colors', !r.activo && 'text-muted-foreground')}>
+                                                <FilaTabla key={r.id} activo={r.activo}>
                                                     <th scope="row" className={cn(claseTd, 'font-normal')}>
                                                         {rolDe(r)}
                                                     </th>
                                                     <td className={claseTd}>{veDe(r)}</td>
                                                     <td className={cn(claseTd, 'text-xs')}>{nombreAlcance(r.alcance)}</td>
                                                     <td className={claseTd}>{usuariosDe(r)}</td>
-                                                    <td className={cn(claseTd, 'text-right')}>{accionesDe(r)}</td>
-                                                </tr>
+                                                    <td className={claseTd}>{accionesDe(r)}</td>
+                                                </FilaTabla>
                                             ))}
                                         </tbody>
                                     </Tabla>
                                 </div>
-                                <ul
-                                    role="list"
-                                    aria-label="Roles de la empresa"
-                                    className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden"
-                                >
+                                <ListaBloques titulo="Roles de la empresa">
                                     {roles.data.map((r) => (
-                                        <li key={r.id} className={cn('grid gap-3 px-4 py-4 sm:px-5', !r.activo && 'text-muted-foreground')}>
-                                            <div className="flex items-start justify-between gap-2">
-                                                <div className="min-w-0 flex-1">{rolDe(r)}</div>
-                                                <div className="-mt-1 -mr-1">{accionesDe(r)}</div>
-                                            </div>
-                                            <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-sm">
-                                                {(
-                                                    [
-                                                        ['Qué puede ver', veDe(r, true)],
-                                                        ['Alcance', <span className="text-xs">{nombreAlcance(r.alcance)}</span>],
-                                                        ['Usuarios', usuariosDe(r)],
-                                                    ] as const
-                                                ).map(([rotulo, valor]) => (
-                                                    <div key={rotulo} className="contents">
-                                                        <dt className="text-muted-foreground text-xs font-semibold">{rotulo}</dt>
-                                                        <dd className="min-w-0">{valor}</dd>
-                                                    </div>
-                                                ))}
-                                            </dl>
-                                        </li>
+                                        <FilaBloque key={r.id} activo={r.activo}>
+                                            {rolDe(r)}
+                                            <DatosBloque
+                                                datos={[
+                                                    ['Qué puede ver', veDe(r, true)],
+                                                    ['Alcance', <span className="text-xs">{nombreAlcance(r.alcance)}</span>],
+                                                    ['Usuarios', usuariosDe(r)],
+                                                ]}
+                                            />
+                                            {accionesDe(r, 'pie')}
+                                        </FilaBloque>
                                     ))}
-                                </ul>
+                                </ListaBloques>
                                 {marcarBase && (
                                     <p className="text-muted-foreground text-xs text-pretty">
-                                        Los roles <span className="text-foreground font-semibold">Base</span> vienen con la plataforma: no se desactivan ni se
-                                        eliminan.
+                                        Los roles <span className="text-foreground font-semibold">Base</span> vienen con la plataforma: no se
+                                        desactivan ni se eliminan.
                                     </p>
                                 )}
                             </>
@@ -442,8 +456,8 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
                     <p className="bg-secondary/60 text-secondary-foreground flex items-start gap-3 rounded-xl px-4 py-3 text-sm">
                         <Lock className="text-primary mt-0.5 size-4 shrink-0" aria-hidden="true" />
                         <span>
-                            <strong className="font-semibold">El Administrador de la plataforma lo puede todo.</strong> Sus permisos no se cambian: así
-                            siempre hay quien gestione usuarios y roles. Para dar menos acceso, crea otro rol.
+                            <strong className="font-semibold">El Administrador de la plataforma lo puede todo.</strong> Sus permisos no se cambian:
+                            así siempre hay quien gestione usuarios y roles. Para dar menos acceso, crea otro rol.
                         </span>
                     </p>
                 ) : (
@@ -478,7 +492,11 @@ export default function Roles({ roles, total, filtros, catalogo, todasLasLineas,
                                         htmlFor={id}
                                         className={cn(
                                             'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-ring/25 flex items-start gap-3 rounded-xl border p-3.5 transition-[color,border-color,box-shadow] has-[:focus-visible]:ring-[3px]',
-                                            elegido ? 'border-primary bg-secondary/60' : bloqueado ? 'opacity-60' : 'hover:bg-muted/50 cursor-pointer',
+                                            elegido
+                                                ? 'border-primary bg-secondary/60'
+                                                : bloqueado
+                                                  ? 'opacity-60'
+                                                  : 'hover:bg-muted/50 cursor-pointer',
                                         )}
                                     >
                                         <input

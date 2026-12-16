@@ -19,6 +19,11 @@ class UsuarioRequest extends FormRequest
 {
     use LimpiaTexto;
 
+    /** Los avisos de una cédula o un correo que ya son de otra persona (también los usa UsuarioController). */
+    public const CEDULA_REPETIDA = 'Ya hay un usuario con esta cédula.';
+
+    public const CORREO_REPETIDO = 'Ya hay un usuario con este correo.';
+
     /** Crear o editar, según el permiso de su rol (la ruta ya lo pide; aquí se confirma). */
     public function authorize(): bool
     {
@@ -63,8 +68,12 @@ class UsuarioRequest extends FormRequest
             'nombres' => ['required', 'string', 'max:80'],
             'primer_apellido' => ['required', 'string', 'max:80'],
             'segundo_apellido' => ['nullable', 'string', 'max:80'],
-            // Sin acceso a la plataforma, la cédula es la que la identifica (en su carnet y en las entregas de Drivin)
-            'cedula' => ['nullable', 'required_unless:acceso,true', 'string', 'regex:/^\d{5,12}$/', Rule::unique('users', 'cedula')->whereNull('deleted_at')->ignore($usuario?->id)],
+            // Una persona, un registro: al crearla la cédula es obligatoria, tenga o no acceso (con ella se reconoce si ya
+            // estaba registrada). Al editar, quien se registró antes sin cédula sigue editándose sin ella, salvo sin acceso:
+            // entonces es la que la identifica (en su carnet y en las entregas de Drivin). Que no se repita se revisa en
+            // after(): si ya es de alguien, el aviso dice qué hacer (asignarla a la propia operación); si es de alguien
+            // eliminado, esa persona vuelve
+            'cedula' => ['nullable', Rule::requiredIf(fn () => ! $this->route('usuario')), 'required_unless:acceso,true', 'string', 'regex:/^\d{5,12}$/'],
             // Sin rol y cargo no se crea el usuario: el cargo va en su carnet
             'cargo' => ['required', 'string', 'max:60'],
             // Van en el carnet, donde antes iba el correo
@@ -72,8 +81,9 @@ class UsuarioRequest extends FormRequest
             'eps' => ['nullable', 'string', 'max:80'],
             'arl_entidad' => ['nullable', 'string', 'max:80'],
             'acceso' => ['required', 'boolean'],
-            // Ingresa con su correo o con su cédula: con acceso, al menos uno de los dos
-            'email' => ['nullable', Rule::requiredIf(fn () => $this->boolean('acceso') && blank($this->input('cedula'))), 'string', 'email', 'max:150', Rule::unique('users', 'email')->whereNull('deleted_at')->ignore($usuario?->id)],
+            // Ingresa con su correo o con su cédula: con acceso, al menos uno de los dos (al crearla ya se pide la cédula,
+            // así que el correo solo falta al editar a alguien registrado sin cédula)
+            'email' => ['nullable', Rule::requiredIf(fn () => $usuario && $this->boolean('acceso') && blank($this->input('cedula'))), 'string', 'email', 'max:150', Rule::unique('users', 'email')->whereNull('deleted_at')->ignore($usuario?->id)],
             'rol_id' => ['required', 'integer', Rule::exists('roles', 'id')],
             // Con acceso y sin contraseña aún: la que se escriba o, en blanco, un código inicial (con él entra y crea la
             // suya). Al editar, en blanco conserva la actual. Sin acceso no se usa.
@@ -95,7 +105,7 @@ class UsuarioRequest extends FormRequest
 
     public function after(): array
     {
-        return [function (Validator $validator) {
+        return [fn (Validator $validator) => $this->cedulaRegistrada($validator), function (Validator $validator) {
             if ($validator->errors()->isNotEmpty()) {
                 return;
             }
@@ -104,6 +114,13 @@ class UsuarioRequest extends FormRequest
             $usuario = $this->route('usuario');
             $rol = RolUsuario::find($this->integer('rol_id'));
             $miRol = $this->user()->rolUsuario;
+
+            // Si también trabaja donde quien edita no gestiona, lo que vale en todas partes no lo cambia él
+            if ($usuario && $usuario->trabajaDondeNoGestiona($this->user())) {
+                $this->soloLoDeSuOperacion($validator, $usuario);
+
+                return;
+            }
 
             if (! $rol->activo && $rol->id !== $usuario?->rol_id) {
                 $validator->errors()->add('rol_id', 'Este rol está inactivo: actívalo en Roles antes de asignarlo.');
@@ -141,6 +158,89 @@ class UsuarioRequest extends FormRequest
         }];
     }
 
+    /**
+     * Una persona, un registro: la cédula no se repite entre los registros vigentes. Si ya es de alguien que quien
+     * registra no ve (trabaja en otra operación) y puede sumarla a la suya, el aviso lo dice y la pantalla ofrece
+     * asignarla (`cedula_registrada`), sin decir quién es ni dónde trabaja. La de alguien eliminado no cuenta: al
+     * registrarla vuelve esa misma persona (ver eliminada()).
+     */
+    private function cedulaRegistrada(Validator $validator): void
+    {
+        /** @var User|null $usuario */
+        $usuario = $this->route('usuario');
+        $cedula = $this->input('cedula');
+        if (! is_string($cedula) || $cedula === '' || $validator->errors()->has('cedula')) {
+            return;
+        }
+
+        $duena = User::where('cedula', $cedula)->when($usuario, fn ($q) => $q->whereKeyNot($usuario->id))->first();
+        if (! $duena) {
+            // Al registrar la cédula de alguien eliminado vuelve esa persona: con otro apellido, la cédula probablemente
+            // está mal escrita y se uniría a la historia de otra
+            $eliminada = $usuario ? null : $this->eliminadaCon($cedula);
+            if ($eliminada && ! User::mismoApellido($eliminada->primer_apellido, $this->input('primer_apellido'))) {
+                $validator->errors()->add('cedula', 'Esta cédula fue de otra persona, con otro apellido, que se eliminó: revisa la cédula.');
+            }
+
+            return;
+        }
+
+        $yo = $this->user();
+        if (! $usuario && ! $yo->alcanza($duena) && $yo->puede('asignaciones.crear') && $yo->puedeVincular($duena)) {
+            $validator->errors()->add('cedula', 'Esta persona ya está registrada: trabaja en otra operación. Si es ella, asígnala a la tuya en vez de registrarla otra vez.');
+            $validator->errors()->add('cedula_registrada', 'vincular');
+
+            return;
+        }
+
+        $validator->errors()->add('cedula', self::CEDULA_REPETIDA);
+    }
+
+    /**
+     * Quien gestiona solo una parte de lo que hace la persona (trabaja también en otra empresa, otra sede o líneas de
+     * otra persona) corrige sus datos de contacto, su foto y su ARL, pero no lo que vale en todas partes: su rol, su
+     * acceso, su contraseña, su cédula ni su correo (con él se recupera la contraseña: cambiarlo daría su cuenta).
+     */
+    private function soloLoDeSuOperacion(Validator $validator, User $usuario): void
+    {
+        $aviso = fn (string $que) => "{$usuario->name} también trabaja donde no gestionas: {$que} lo cambia quien gestiona todas sus operaciones.";
+
+        if ($this->integer('rol_id') !== $usuario->rol_id) {
+            $validator->errors()->add('rol_id', $aviso('su rol'));
+        }
+        if ($this->boolean('acceso') !== (bool) $usuario->acceso) {
+            $validator->errors()->add('acceso', $aviso('su acceso a la plataforma'));
+        }
+        if (($this->input('cedula') ?: null) !== ($usuario->cedula ?: null)) {
+            $validator->errors()->add('cedula', $aviso('su cédula'));
+        }
+        if (($this->input('email') ?: null) !== ($usuario->email ? mb_strtolower($usuario->email) : null)) {
+            $validator->errors()->add('email', $aviso('su correo'));
+        }
+        if (filled($this->input('password')) || $this->boolean('restablecer')) {
+            $validator->errors()->add('password', $aviso('su contraseña'));
+        }
+    }
+
+    /**
+     * Reingreso: al registrar a alguien con la cédula de una persona eliminada (la última, si hubo varias), vuelve esa
+     * misma persona con su historia en vez de crear otra. Solo al crear y si nadie vigente tiene la cédula.
+     */
+    public function eliminada(): ?User
+    {
+        $cedula = $this->validated('cedula');
+        if ($this->route('usuario') || blank($cedula) || User::where('cedula', $cedula)->exists()) {
+            return null;
+        }
+
+        return $this->eliminadaCon($cedula);
+    }
+
+    private function eliminadaCon(string $cedula): ?User
+    {
+        return User::onlyTrashed()->where('cedula', $cedula)->latest('deleted_at')->first();
+    }
+
     public function messages(): array
     {
         return [
@@ -148,14 +248,14 @@ class UsuarioRequest extends FormRequest
             'cargo.required' => 'Escribe el cargo: va en el carnet.',
             'rh.in' => 'Elige el RH de la lista.',
             'email.required' => 'Escribe el correo o la cédula: con uno de los dos entra a la plataforma.',
-            'email.unique' => 'Ya hay un usuario con este correo.',
+            'email.unique' => self::CORREO_REPETIDO,
+            'cedula.required' => 'Escribe su cédula: con ella no se registra dos veces a la misma persona.',
             'cedula.required_unless' => 'Escribe la cédula: sin acceso a la plataforma, es la que identifica a la persona.',
             'password.required' => 'Escribe la contraseña con la que entrará (o su cédula, que sería la inicial).',
             'telefono.regex' => 'Escribe un teléfono válido (solo números, espacios y +).',
             'fecha_nacimiento.before' => 'Revisa la fecha de nacimiento: debe tener al menos 14 años.',
             'fecha_ingreso.before_or_equal' => 'La fecha de ingreso no puede ser tan adelante.',
             'cedula.regex' => 'Escribe solo los números de la cédula (entre 5 y 12).',
-            'cedula.unique' => 'Ya hay un usuario con esta cédula.',
             'foto.image' => 'La foto debe ser una imagen JPG, PNG o WebP.',
             'foto.mimes' => 'La foto debe ser una imagen JPG, PNG o WebP.',
             'foto.max' => 'La foto no puede pesar más de 8 MB.',
@@ -201,6 +301,11 @@ class UsuarioRequest extends FormRequest
 
         /** @var User|null $usuario */
         $usuario = $this->route('usuario');
+        // Quien gestiona solo una parte de lo que hace la persona no toca su contraseña ni su código inicial (ni le
+        // genera uno: lo vería en el aviso y entraría a su cuenta)
+        if ($usuario && $usuario->trabajaDondeNoGestiona($this->user())) {
+            return $guardar;
+        }
         if (! $acceso) {
             $guardar['password'] = null;
             $guardar['debe_cambiar_contrasena'] = false;

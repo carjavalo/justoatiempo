@@ -4,6 +4,7 @@ import { createInertiaApp, router } from '@inertiajs/react';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { createRoot } from 'react-dom/client';
 import { route as routeFn } from 'ziggy-js';
+import { ESPERA_GLOBO, TooltipProvider } from './components/ui/tooltip';
 import { initializeTheme } from './hooks/use-appearance';
 import { iniciarModalidad } from './lib/modalidad';
 import { iniciarSesion } from './lib/sesion';
@@ -24,7 +25,14 @@ createInertiaApp({
         iniciarModalidad();
         const root = createRoot(el);
 
-        root.render(<App {...props} />);
+        // Los globos de ayuda funcionan en toda página, tenga o no menú lateral. Esta espera rige donde no hay menú: con
+        // él manda la del menú (sin espera, para sus íconos), así que los que no deben saltar apenas pasa el mouse fijan
+        // la suya (p. ej. los botones de cada fila, en components/admin/acciones.tsx)
+        root.render(
+            <TooltipProvider delayDuration={ESPERA_GLOBO}>
+                <App {...props} />
+            </TooltipProvider>,
+        );
     },
     progress: {
         // ≥3:1 sobre el fondo claro, el oscuro y el azul del menú

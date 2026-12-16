@@ -57,12 +57,23 @@ class PermisosSeguridadTest extends TestCase
         $ditransa = $this->empresa();
         $otra = $this->empresa('Logística Sur');
         $rol = $this->rol(
-            ['usuarios.ver', 'usuarios.crear', 'asignaciones.ver', 'asignaciones.crear', 'asignaciones.editar', 'asignaciones.terminar', 'tablero.ver', 'cargas.ver'],
+            ['usuarios.ver', 'usuarios.crear', 'asignaciones.ver', 'asignaciones.crear', 'asignaciones.editar', 'asignaciones.terminar', 'tablero.ver', 'cargas.ver', 'cargas.subir'],
             Permisos::ALCANCE_ASIGNACION,
             'Supervisor cliente',
         );
         $supervisora = User::factory()->create(['rol_id' => $rol->id, 'empresa_id' => $ditransa->id]);
-        $this->actingAs($supervisora)->get('/cargas')->assertForbidden();
+
+        // Abre Cargas, pero solo con su empresa: no elige otra ni todas, y no ve las cargas de otras empresas
+        $this->sede('TuGo', [], $ditransa);
+        $this->sede('Falabella', [], $otra);
+        $deCadaUna = collect([null, $ditransa, $otra])->map(fn ($e, $i) => Carga::create(['archivo_nombre' => "{$i}.xlsx", 'archivo_path' => "{$i}", 'archivo_hash' => str_repeat((string) $i, 64), 'empresa_id' => $e?->id])->id);
+        $soloSuEmpresa = fn (User $quien) => $this->actingAs($quien)->get('/cargas')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->where('operaciones.todas', false)
+            ->where('operaciones.empresas', fn ($e) => collect($e)->pluck('id')->all() === [$ditransa->id])
+            ->where('cargas.data', fn ($c) => collect($c)->pluck('id')->all() === [$deCadaUna[1]]));
+        $soloSuEmpresa($supervisora);
+        $this->actingAs($supervisora)->get("/cargas/{$deCadaUna[0]}")->assertForbidden();
+        $this->actingAs($supervisora)->get("/cargas/{$deCadaUna[2]}")->assertForbidden();
 
         // Ni asignándose a sí misma a toda la línea…
         $this->actingAs($supervisora)->post('/asignaciones', $this->asignacion($supervisora))
@@ -80,9 +91,9 @@ class PermisosSeguridadTest extends TestCase
             ->assertSessionHasErrors(['empresa_id' => 'En «'.LineaServicio::logistica()->nombre.'» solo puedes asignar personas a los lugares donde tú trabajas.']);
         $this->actingAs($gemela)->get('/cargas')->assertForbidden();
 
-        // Dentro de su empresa, sí
+        // Dentro de su empresa, sí: y la gemela queda con lo mismo que ella
         $this->actingAs($supervisora)->post('/asignaciones', $this->asignacion($gemela, ['empresa_id' => $ditransa->id]))->assertSessionHasNoErrors();
-        $this->actingAs($gemela->fresh())->get('/cargas')->assertForbidden();
+        $soloSuEmpresa($gemela->fresh());
     }
 
     public function test_quien_ve_solo_su_linea_no_asigna_otra(): void

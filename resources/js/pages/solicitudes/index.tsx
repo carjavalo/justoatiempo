@@ -1,9 +1,8 @@
-import { ConfirmarEliminar } from '@/components/admin/acciones';
+import { BotonFila, clasePrincipalFila, ConfirmarEliminar } from '@/components/admin/acciones';
 import { CampoBusqueda, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
-import { contenedorModulo, EncabezadoModulo, EstadoVacio, Paginacion, SinResultados } from '@/components/admin/piezas';
-import { Bandeja, Check, CheckCircle2, Mail, MoreHorizontal, Phone, Trash2, Undo2 } from '@/components/iconos';
+import { claseFocoLista, contenedorModulo, EncabezadoModulo, EstadoVacio, Paginacion, propsLista, SinResultados } from '@/components/admin/piezas';
+import { Bandeja, Check, CheckCircle2, Mail, Phone, Trash2, Undo2 } from '@/components/iconos';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { usePuede } from '@/hooks/use-puede';
 import AppLayout from '@/layouts/app-layout';
 import { fechaHoraCompleta, fmt, haceCuanto } from '@/lib/formato';
@@ -135,8 +134,11 @@ export default function Solicitudes({ solicitudes, total, pendientes, filtros }:
                                 ref={lista}
                                 role="list"
                                 aria-label="Solicitudes"
-                                tabIndex={-1}
-                                className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] outline-hidden"
+                                {...propsLista}
+                                className={cn(
+                                    'bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)]',
+                                    claseFocoLista,
+                                )}
                             >
                                 {solicitudes.data.map((s) => (
                                     <FilaSolicitud key={s.id} solicitud={s} marcarPendiente={valores.estado === 'todas'} lista={lista} />
@@ -165,12 +167,11 @@ function FilaSolicitud({
     const puede = usePuede();
     const [procesando, setProcesando] = useState(false);
     const [eliminando, setEliminando] = useState(false);
+    const botonEliminar = useRef<HTMLButtonElement>(null);
     const titulo = `solicitud-${s.id}`;
     const deQuien = ` de ${s.nombre}`;
     const puedeAtender = puede('solicitudes.atender');
     const puedeEliminar = puede('solicitudes.eliminar');
-    // Lo que no es la acción principal; sin nada, no hay menú
-    const conMenu = (s.atendida && puedeAtender) || puedeEliminar;
 
     const cambiarAtencion = () => {
         if (procesando) return;
@@ -197,7 +198,7 @@ function FilaSolicitud({
     };
 
     return (
-        <li className="px-4 py-4 sm:px-5">
+        <li data-fila="" className="px-4 py-4 sm:px-5">
             <article aria-labelledby={titulo}>
                 <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
                     <div className="min-w-0">
@@ -224,52 +225,36 @@ function FilaSolicitud({
                             )}
                         </p>
                     </div>
-                    <div className="flex items-center gap-1">
-                        {/* Marcarla pide su permiso; sin él, la solicitud solo se consulta */}
-                        {puedeAtender && !s.atendida && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={cambiarAtencion}
-                                aria-disabled={procesando || undefined}
-                                data-accion-solicitud={s.id}
-                                className="h-9 rounded-lg text-xs font-semibold aria-disabled:cursor-wait aria-disabled:opacity-70"
-                            >
-                                <Check className="size-4" aria-hidden="true" />
-                                Marcar como atendida
-                                <span className="sr-only">{` la solicitud${deQuien}`}</span>
-                            </Button>
-                        )}
-                        {conMenu && (
-                            <DropdownMenu modal={false}>
-                                <DropdownMenuTrigger asChild>
-                                    <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        data-accion-solicitud={s.atendida ? s.id : undefined}
-                                        className="text-muted-foreground hover:text-foreground size-9 rounded-lg"
-                                    >
-                                        <MoreHorizontal className="size-5" aria-hidden="true" />
-                                        <span className="sr-only">Más acciones para la solicitud{deQuien}</span>
-                                    </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="min-w-48">
-                                    {s.atendida && puedeAtender && (
-                                        <DropdownMenuItem onSelect={cambiarAtencion} className="gap-2">
-                                            <Undo2 className="size-4" aria-hidden="true" />
-                                            Volver a pendientes
-                                        </DropdownMenuItem>
-                                    )}
-                                    {puedeEliminar && (
-                                        <DropdownMenuItem onSelect={() => setEliminando(true)} className="text-critical focus:text-critical gap-2">
-                                            <Trash2 className="size-4" aria-hidden="true" />
-                                            Eliminar
-                                        </DropdownMenuItem>
-                                    )}
-                                </DropdownMenuContent>
-                            </DropdownMenu>
-                        )}
-                    </div>
+                    {/* Todo a la vista: el estado (marcarla, o devolverla si se marcó por error) y eliminar, cada uno con su permiso */}
+                    {(puedeAtender || puedeEliminar) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                            {puedeAtender && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={cambiarAtencion}
+                                    aria-disabled={procesando || undefined}
+                                    data-accion-solicitud={s.id}
+                                    data-boton-fila=""
+                                    className={cn(clasePrincipalFila, 'aria-disabled:cursor-wait aria-disabled:opacity-70')}
+                                >
+                                    {s.atendida ? <Undo2 className="size-4" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
+                                    {s.atendida ? 'Marcar como pendiente' : 'Marcar como atendida'}
+                                    <span className="sr-only">{` la solicitud${deQuien}`}</span>
+                                </Button>
+                            )}
+                            {puedeEliminar && (
+                                <BotonFila
+                                    ref={botonEliminar}
+                                    texto="Eliminar"
+                                    de={`la solicitud${deQuien}`}
+                                    icono={Trash2}
+                                    peligro
+                                    onClick={() => setEliminando(true)}
+                                />
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 <p className="mt-2 max-w-prose text-sm leading-relaxed break-words whitespace-pre-line">{s.mensaje}</p>
@@ -312,6 +297,7 @@ function FilaSolicitud({
                     url={route('solicitudes.destroy', s.id)}
                     consecuencia="Deja de verse en la bandeja. No se borra: queda en el historial, con quién y cuándo se eliminó."
                     onCerrar={() => setEliminando(false)}
+                    origen={botonEliminar}
                 />
             </article>
         </li>

@@ -9,6 +9,7 @@ interface Vigente {
     vigente: true;
     nombre: string;
     cedula: string | null;
+    /** Su cargo general: los de cada lugar dirían en qué otras operaciones trabaja (la página es pública). */
     cargo: string;
     rh: string | null;
     eps: string | null;

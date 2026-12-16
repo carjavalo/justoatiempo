@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\Rol;
+use App\Models\Carga;
 use App\Models\LineaServicio;
 use App\Models\RolUsuario;
 use App\Models\SolicitudContacto;
@@ -42,7 +43,8 @@ class RolesTest extends TestCase
     private function usuario(int $rolId, array $extra = []): array
     {
         return [
-            'nombres' => 'Carlos', 'primer_apellido' => 'Ruiz', 'email' => 'carlos@example.com', 'cargo' => 'Conductor',
+            // Con su cédula: al crearla es obligatoria
+            'nombres' => 'Carlos', 'primer_apellido' => 'Ruiz', 'cedula' => '1144666555', 'email' => 'carlos@example.com', 'cargo' => 'Conductor',
             'rol_id' => $rolId, 'password' => 'Clave-segura-1', ...$extra,
         ];
     }
@@ -214,16 +216,27 @@ class RolesTest extends TestCase
     public function test_el_alcance_decide_si_ve_toda_la_operacion_aunque_tenga_empresa(): void
     {
         $empresa = $this->empresa();
-        $permisos = ['tablero.ver', 'cargas.ver'];
+        $otra = $this->empresa('Logística Sur');
+        $this->sede('TuGo', [], $empresa);
+        $this->sede('Falabella', [], $otra);
+        $permisos = ['tablero.ver', 'cargas.ver', 'cargas.subir'];
         $deSuEmpresa = $this->persona($this->rol($permisos, Permisos::ALCANCE_ASIGNACION, 'Supervisor de cliente'), ['empresa_id' => $empresa->id]);
         $deTodo = $this->persona($this->rol($permisos, Permisos::ALCANCE_TODO, 'Supervisor general'), ['empresa_id' => $empresa->id]);
+        // Una carga de todas las operaciones, una de su empresa y una de otra
+        $cargas = collect([null, $empresa, $otra])->map(fn ($e, $i) => Carga::create(['archivo_nombre' => "{$i}.xlsx", 'archivo_path' => "{$i}", 'archivo_hash' => str_repeat((string) $i, 64), 'empresa_id' => $e?->id])->id);
 
+        // Con su empresa abre Cargas, pero solo para ella: no elige todas las operaciones ni ve las cargas de otras empresas
         $this->assertSame([$empresa->id], $deSuEmpresa->alcanceEn()->empresas());
-        $this->actingAs($deSuEmpresa)->get('/cargas')->assertForbidden()
-            ->assertInertia(fn (Assert $p) => $p->where('mensaje', 'Esta sección reúne la operación de todas las empresas: no está disponible para quien solo ve las suyas.'));
+        $this->actingAs($deSuEmpresa)->get('/cargas')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->where('operaciones.todas', false)
+            ->where('operaciones.empresas', fn ($e) => collect($e)->pluck('id')->all() === [$empresa->id])
+            ->where('cargas.data', fn ($c) => collect($c)->pluck('id')->all() === [$cargas[1]]));
 
+        // Con el alcance de todo, aunque tenga empresa, elige todas y las ve todas
         $this->assertTrue($deTodo->alcanceEn()->todo);
-        $this->actingAs($deTodo)->get('/cargas')->assertOk();
+        $this->actingAs($deTodo)->get('/cargas')->assertOk()->assertInertia(fn (Assert $p) => $p
+            ->where('operaciones.todas', true)
+            ->where('cargas.data', fn ($c) => collect($c)->pluck('id')->sort()->values()->all() === $cargas->sort()->values()->all()));
         $this->actingAs($deTodo)->get('/lineas/logisticos')->assertInertia(fn (Assert $p) => $p->where('alcanceFijo', null)->where('vista', 'gerencial'));
 
         // Con "solo lo suyo", el tablero muestra únicamente su desempeño

@@ -2,17 +2,17 @@ import { AccionesFila } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
 import { OpcionesRadio } from '@/components/admin/opciones-radio';
-import { contenedorModulo, EncabezadoModulo, EstadoBadge } from '@/components/admin/piezas';
+import { claseFocoLista, contenedorModulo, EncabezadoModulo, EstadoBadge, propsLista } from '@/components/admin/piezas';
 import { BotonEnviar } from '@/components/boton-enviar';
 import { Plus } from '@/components/iconos';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useBorrador } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
 import AppLayout from '@/layouts/app-layout';
 import { fmt } from '@/lib/formato';
 import { propsCampo, useFocoPrimerError } from '@/lib/formularios';
 import { cn } from '@/lib/utils';
-import { useBorrador } from '@/hooks/use-borrador';
 import { Head, useForm } from '@inertiajs/react';
 import { type FormEvent, type ReactNode, useState } from 'react';
 
@@ -119,11 +119,19 @@ function Seccion({
     );
 }
 
-/** Un catálogo en una sola lista, con un encabezado por grupo (solo los que tienen algo). */
-function ListaAgrupada({ grupos }: { grupos: { clave: string; titulo: ReactNode; ayuda: string; filas: ReactNode[] }[] }) {
+/**
+ * Un catálogo en una sola lista, con un encabezado por grupo (solo los que tienen algo). Cada fila lleva `data-fila`:
+ * si desaparece (al eliminarla), el foco pasa a la vecina o, si no queda ninguna, a la lista.
+ */
+function ListaAgrupada({ titulo, grupos }: { titulo: string; grupos: { clave: string; titulo: ReactNode; ayuda: string; filas: ReactNode[] }[] }) {
     const conFilas = grupos.filter((g) => g.filas.length > 0);
     return (
-        <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+        <div
+            role="group"
+            aria-label={titulo}
+            {...propsLista}
+            className={cn('bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)]', claseFocoLista)}
+        >
             {conFilas.map((g, i) => (
                 <section key={g.clave} aria-labelledby={`grupo-${g.clave}`} className={cn(i > 0 && 'border-t')}>
                     <div className="bg-muted/50 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b px-4 py-2.5 sm:px-5">
@@ -288,15 +296,22 @@ function Catalogos({ motivos, novedades, editable }: { motivos: Motivo[]; noveda
         setEditor({ tipo: 'novedad', registro: novedad });
         setOrigen(boton);
         formNovedad.clearErrors();
-        borradorNovedad.abrir(novedad?.id ?? null, novedad ? { nombre: novedad.nombre, severidad: novedad.severidad } : { nombre: '', severidad: '' });
+        borradorNovedad.abrir(
+            novedad?.id ?? null,
+            novedad ? { nombre: novedad.nombre, severidad: novedad.severidad } : { nombre: '', severidad: '' },
+        );
         setAbierto(true);
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editor?.tipo === 'motivo') {
             if (editor.registro) formMotivo.put(route('parametros.motivos.update', editor.registro.id), opciones);
             else formMotivo.post(route('parametros.motivos.store'), opciones);
@@ -326,6 +341,7 @@ function Catalogos({ motivos, novedades, editable }: { motivos: Motivo[]; noveda
             >
                 {/* Agrupados por de quién depende: el responsable no se repite en cada fila */}
                 <ListaAgrupada
+                    titulo="Motivos de rechazo"
                     grupos={RESPONSABLES.map((r) => ({
                         clave: r.imputable ? 'operacion' : 'cliente',
                         titulo: r.texto,
@@ -333,34 +349,43 @@ function Catalogos({ motivos, novedades, editable }: { motivos: Motivo[]; noveda
                         filas: motivos
                             .filter((m) => m.imputable === r.imputable)
                             .map((m) => (
+                                // Si no caben al lado del nombre (con el dedo llevan su palabra), las acciones bajan a su propia línea
                                 <li
                                     key={m.id}
+                                    data-fila=""
                                     className={cn(
-                                        'flex items-center justify-between gap-3 px-4 py-2.5 sm:px-5',
+                                        'flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 sm:px-5',
                                         !m.activo && 'text-muted-foreground',
                                     )}
                                 >
-                                    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                                        <span className={cn('font-semibold break-words', m.activo && 'text-foreground')}>{m.nombre}</span>
-                                        {!m.activo && <EstadoBadge activo={false} />}
-                                    </p>
-                                    <div className="flex shrink-0 items-center gap-2">
-                                        {/* Con órdenes no se elimina: el número dice por qué */}
+                                    <div className="min-w-0 flex-1 basis-48">
+                                        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <span className={cn('font-semibold break-words', m.activo && 'text-foreground')}>{m.nombre}</span>
+                                            {!m.activo && <EstadoBadge activo={false} />}
+                                        </p>
+                                        {/* Cuántas órdenes lo tienen: al desactivarlo o eliminarlo, esas lo conservan */}
                                         {m.usos > 0 && (
-                                            <span className="text-muted-foreground text-xs tabular-nums">
+                                            <p className="text-muted-foreground text-xs tabular-nums">
                                                 {fmt.numero(m.usos)} {m.usos === 1 ? 'orden' : 'órdenes'}
-                                            </span>
+                                            </p>
                                         )}
-                                        <AccionesFila
-                                            nombre={`el motivo ${m.nombre}`}
-                                            activo={m.activo}
-                                            urlEstado={editable ? route('parametros.motivos.estado', m.id) : undefined}
-                                            onEditar={editable ? (boton) => abrirMotivo(m, boton) : undefined}
-                                            urlEliminar={editable ? route('parametros.motivos.destroy', m.id) : undefined}
-                                            consecuenciaEliminar="Las próximas cargas de Drivin ya no lo reconocen; las órdenes que ya lo tienen lo conservan. No se borra: queda en el historial."
-                                            consecuencia="Las próximas cargas de Drivin ya no lo reconocen: esas órdenes guardan solo el texto del motivo. Las órdenes ya cargadas lo conservan."
-                                        />
                                     </div>
+                                    <AccionesFila
+                                        className="ml-auto"
+                                        nombre={`el motivo ${m.nombre}`}
+                                        activo={m.activo}
+                                        urlEstado={editable ? route('parametros.motivos.estado', m.id) : undefined}
+                                        onEditar={editable ? (boton) => abrirMotivo(m, boton) : undefined}
+                                        urlEliminar={editable ? route('parametros.motivos.destroy', m.id) : undefined}
+                                        consecuenciaEliminar={`Las próximas cargas de Drivin ya no lo reconocen; ${
+                                            m.usos === 0
+                                                ? 'ninguna orden lo tiene'
+                                                : m.usos === 1
+                                                  ? 'la orden que ya lo tiene lo conserva'
+                                                  : `las ${fmt.numero(m.usos)} órdenes que ya lo tienen lo conservan`
+                                        }. No se borra: queda en el historial.`}
+                                        consecuencia="Las próximas cargas de Drivin ya no lo reconocen: esas órdenes guardan solo el texto del motivo. Las órdenes ya cargadas lo conservan."
+                                    />
                                 </li>
                             )),
                     }))}
@@ -375,6 +400,7 @@ function Catalogos({ motivos, novedades, editable }: { motivos: Motivo[]; noveda
             >
                 {/* Agrupados por gravedad, de la más seria a la que no es falta: la gravedad se explica una vez */}
                 <ListaAgrupada
+                    titulo="Tipos de novedad"
                     grupos={[...SEVERIDADES].reverse().map((s) => ({
                         clave: s.valor,
                         titulo: (
@@ -389,16 +415,19 @@ function Catalogos({ motivos, novedades, editable }: { motivos: Motivo[]; noveda
                             .map((n) => (
                                 <li
                                     key={n.id}
+                                    data-fila=""
                                     className={cn(
-                                        'flex items-center justify-between gap-3 px-4 py-2.5 sm:px-5',
+                                        'flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 sm:px-5',
                                         !n.activo && 'text-muted-foreground',
                                     )}
                                 >
-                                    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                    <p className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-2 gap-y-1">
                                         <span className={cn('font-semibold break-words', n.activo && 'text-foreground')}>{n.nombre}</span>
                                         {!n.activo && <EstadoBadge activo={false} />}
                                     </p>
+                                    {/* Los que sugiere la auditoría no se eliminan: queda el hueco de Eliminar, alineado con los demás */}
                                     <AccionesFila
+                                        className="ml-auto"
                                         nombre={`el tipo ${n.nombre}`}
                                         activo={n.activo}
                                         urlEstado={editable ? route('parametros.novedades.estado', n.id) : undefined}

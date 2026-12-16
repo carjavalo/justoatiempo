@@ -5,8 +5,10 @@ namespace Tests\Feature;
 use App\Enums\Rol;
 use App\Models\Asignacion;
 use App\Models\LineaServicio;
+use App\Models\RolUsuario;
 use App\Models\Sucursal;
 use App\Models\User;
+use App\Support\Permisos;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -209,7 +211,7 @@ class AsignacionesTest extends TestCase
     public function test_al_crear_un_usuario_se_va_a_asignarlo(): void
     {
         $this->actingAs($this->admin)->post('/usuarios', [
-            'nombres' => 'Luis', 'primer_apellido' => 'Gómez', 'email' => 'luis@example.com', 'cargo' => 'Conductor',
+            'nombres' => 'Luis', 'primer_apellido' => 'Gómez', 'cedula' => '1144555444', 'email' => 'luis@example.com', 'cargo' => 'Conductor',
             'rol_id' => $this->rolBase(Rol::Auxiliar), 'password' => 'Clave-segura-1',
         ])->assertRedirect();
         $luis = User::where('email', 'luis@example.com')->sole();
@@ -239,6 +241,40 @@ class AsignacionesTest extends TestCase
             ->assertInertia(fn (Assert $p) => $p->has('personas.data', 1)->where('personas.data.0.id', $luis->id));
         $this->actingAs($this->admin)->get("/asignaciones?empresa={$tugo->empresa_id}")
             ->assertInertia(fn (Assert $p) => $p->has('personas.data', 1)->where('personas.data.0.id', $ana->id));
+    }
+
+    public function test_la_lista_no_dice_quien_trabaja_tambien_en_otra_empresa(): void
+    {
+        $ditransa = $this->empresa();
+        $sur = $this->empresa('Logística Sur');
+        $rol = RolUsuario::create([
+            'nombre' => 'Talento Ditransa', 'permisos' => ['asignaciones.ver', 'asignaciones.crear', 'tablero.ver', 'entregas.ver'],
+            'alcance' => Permisos::ALCANCE_ASIGNACION, 'activo' => true,
+        ]);
+        $gestora = User::factory()->create(['rol_id' => $rol->id, 'empresa_id' => $ditransa->id]);
+        // Ana trabaja en Ditransa y en Logística Sur; Carla, en Ditransa, y ya terminó en Logística Sur
+        $ana = User::factory()->create(['rol_id' => $this->rolConTablero()->id, 'empresa_id' => $ditransa->id]);
+        $carla = User::factory()->create(['rol_id' => $this->rolConTablero()->id, 'empresa_id' => $ditransa->id]);
+        foreach ([[$ana, null], [$carla, '2026-09-30']] as [$persona, $hasta]) {
+            Asignacion::create([
+                'user_id' => $persona->id, 'empresa_id' => $sur->id, 'fecha_inicio' => '2026-01-01', 'fecha_fin' => $hasta, 'duracion' => $hasta ? 'fechas' : 'indefinida',
+            ])->lineas()->sync([$this->logistica->id]);
+        }
+
+        // Filtrar por una empresa que no ve no se aplica: diría quiénes de los suyos trabajan también allí
+        $this->actingAs($gestora)->get("/asignaciones?empresa={$sur->id}")->assertInertia(fn (Assert $p) => $p
+            ->where('filtros.empresa', '')
+            // Carla no trabaja hoy en la otra empresa: aparece porque el filtro no se aplicó
+            ->where('personas.data', fn ($personas) => collect($personas)->pluck('id')->intersect([$ana->id, $carla->id])->count() === 2)
+            ->where('personas.data', fn ($personas) => collect($personas)->every(fn ($fila) => collect($fila['asignaciones'])->every(fn ($a) => $a['empresaId'] === $ditransa->id))));
+        $this->actingAs($gestora)->get("/asignaciones?empresa={$ditransa->id}")->assertInertia(fn (Assert $p) => $p->where('filtros.empresa', (string) $ditransa->id));
+
+        // Terminadas: solo por las que ve. Carla terminó en la otra empresa: no aparece (vacía) en su lista
+        $this->actingAs($gestora)->get('/asignaciones?estado=terminadas')
+            ->assertInertia(fn (Assert $p) => $p->where('personas.data', fn ($personas) => ! collect($personas)->pluck('id')->contains($carla->id)));
+        // La administración sí la ve
+        $this->actingAs($this->admin)->get('/asignaciones?estado=terminadas')
+            ->assertInertia(fn (Assert $p) => $p->where('personas.data', fn ($personas) => collect($personas)->pluck('id')->contains($carla->id)));
     }
 
     public function test_sin_permiso_no_se_ve_ni_se_asigna(): void

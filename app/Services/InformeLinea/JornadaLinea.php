@@ -24,7 +24,8 @@ class JornadaLinea
         $programaciones = $op->filtrar(Programacion::query(), 'programaciones')
             ->where('linea_servicio_id', $op->linea->id)
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->toDateString()])
-            ->with(['empresa:id,nombre', 'sede:id,nombre', 'sucursal:id,nombre', 'asignaciones.persona:id,name,cedula,cargo'])
+            // Sin el cargo general: el de cada lugar lo da OperacionLinea::cargos
+            ->with(['empresa:id,nombre', 'sede:id,nombre', 'sucursal:id,nombre', 'asignaciones.persona:id,name,cedula'])
             ->get();
         $novedades = $this->novedades($op, $desde, $hasta);
         $clave = fn ($m) => $m->fecha->toDateString().'|'.OperacionLinea::clave($m->empresa_id, $m->sede_id, $m->sucursal_id);

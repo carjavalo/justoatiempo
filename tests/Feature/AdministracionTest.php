@@ -287,6 +287,7 @@ class AdministracionTest extends TestCase
             'nombres' => '  Laura  Sofía ',
             'primer_apellido' => 'Gómez',
             'segundo_apellido' => 'Ruiz',
+            'cedula' => '1144500001',
             'email' => 'Laura@Example.com',
             'rol_id' => $this->rolBase(Rol::Coordinador),
             'cargo' => 'Coordinadora de bodega',
@@ -311,7 +312,7 @@ class AdministracionTest extends TestCase
 
     public function test_sin_rol_ni_cargo_no_se_crea_el_usuario(): void
     {
-        $this->actingAs($this->admin)->post('/usuarios', ['nombres' => 'Ana', 'primer_apellido' => 'Torres', 'email' => 'ana@example.com', 'password' => 'Clave-segura-1'])
+        $this->actingAs($this->admin)->post('/usuarios', ['nombres' => 'Ana', 'primer_apellido' => 'Torres', 'cedula' => '1144500002', 'email' => 'ana@example.com', 'password' => 'Clave-segura-1'])
             ->assertSessionHasErrors([
                 'rol_id' => 'Elige el rol.',
                 'cargo' => 'Escribe el cargo: va en el carnet.',
@@ -319,7 +320,7 @@ class AdministracionTest extends TestCase
         $this->assertDatabaseMissing('users', ['email' => 'ana@example.com']);
 
         $this->actingAs($this->admin)->post('/usuarios', [
-            'nombres' => 'Ana', 'primer_apellido' => 'Torres', 'email' => 'ana@example.com', 'password' => 'Clave-segura-1', 'cargo' => 'Auxiliar', 'rol_id' => 999,
+            'nombres' => 'Ana', 'primer_apellido' => 'Torres', 'cedula' => '1144500002', 'email' => 'ana@example.com', 'password' => 'Clave-segura-1', 'cargo' => 'Auxiliar', 'rol_id' => 999,
         ])->assertSessionHasErrors('rol_id');
     }
 
@@ -329,8 +330,9 @@ class AdministracionTest extends TestCase
         User::factory()->create(['name' => 'Asignada', 'email' => 'asignada@example.com', 'empresa_id' => $sede->empresa_id, 'sede_id' => $sede->id]);
         User::factory()->create(['name' => 'Sin asignar', 'email' => 'sin@example.com', 'linea_servicio_id' => null]);
 
+        // Dónde y en qué líneas (el cargo de cada asignación se prueba con las asignaciones)
         $this->actingAs($this->admin)->get('/usuarios?q=asignada@example.com')
-            ->assertInertia(fn (Assert $p) => $p->where('usuarios.data.0.asignaciones', [['lugar' => 'Ditransa · TuGo', 'lineas' => [LineaServicio::logistica()->nombre]]]));
+            ->assertInertia(fn (Assert $p) => $p->where('usuarios.data.0.asignaciones', fn ($a) => $a->map(fn ($x) => collect($x)->only(['lugar', 'lineas'])->all())->all() === [['lugar' => 'Ditransa · TuGo', 'lineas' => [LineaServicio::logistica()->nombre]]]));
         $this->actingAs($this->admin)->get('/usuarios?q=sin@example.com')
             ->assertInertia(fn (Assert $p) => $p->where('usuarios.data.0.asignaciones', []));
     }
@@ -343,7 +345,7 @@ class AdministracionTest extends TestCase
             ->assertSessionHasErrors(['nombres', 'primer_apellido'])
             ->assertSessionDoesntHaveErrors('segundo_apellido');
         // Sin contraseña no hay error: recibe un código inicial para entrar y crear la suya
-        $this->actingAs($this->admin)->post('/usuarios', ['nombres' => 'X', 'primer_apellido' => 'Y', 'cargo' => 'Auxiliar', 'email' => 'x@example.com', 'rol_id' => $this->rolBase(Rol::Auxiliar)])
+        $this->actingAs($this->admin)->post('/usuarios', ['nombres' => 'X', 'primer_apellido' => 'Y', 'cedula' => '1144500003', 'cargo' => 'Auxiliar', 'email' => 'x@example.com', 'rol_id' => $this->rolBase(Rol::Auxiliar)])
             ->assertSessionHasNoErrors();
         $nuevo = User::where('email', 'x@example.com')->sole();
         $this->assertTrue($nuevo->debe_cambiar_contrasena && Hash::check($nuevo->codigo_inicial, $nuevo->password));
@@ -418,19 +420,21 @@ class AdministracionTest extends TestCase
         $deEmpresa = User::factory()->coordinador()->create(['empresa_id' => $sede->empresa_id]);
         $propio = User::factory()->coordinador()->create();
 
-        foreach (['/cargas', '/auditoria'] as $url) {
-            $this->actingAs($deEmpresa)->get($url)->assertForbidden()
-                // El aviso habla de su asignación: todos son personal de Justo a Tiempo
-                ->assertInertia(fn (Assert $p) => $p->where('mensaje', 'Esta sección reúne la operación de todas las empresas: no está disponible para quien solo ve las suyas.'));
-            $this->actingAs($propio)->get($url)->assertOk();
-        }
+        // La auditoría reúne todas las empresas
+        $this->actingAs($deEmpresa)->get('/auditoria')->assertForbidden()
+            // El aviso habla de su asignación: todos son personal de Justo a Tiempo
+            ->assertInertia(fn (Assert $p) => $p->where('mensaje', 'Esta sección reúne la operación de todas las empresas: no está disponible para quien solo ve las suyas.'));
+        $this->actingAs($propio)->get('/auditoria')->assertOk();
 
-        // El tablero de la línea sí lo ve, pero solo con su empresa y sin las herramientas
+        // Cargas sí (cada carga es de una operación), pero solo para su empresa: no puede subir para todas
+        $this->actingAs($deEmpresa)->get('/cargas')->assertOk()
+            ->assertInertia(fn (Assert $p) => $p->where('operaciones.todas', false)->where('operaciones.empresas', fn ($e) => collect($e)->pluck('id')->all() === [$sede->empresa_id]));
+
+        // El tablero de la línea sí lo ve, pero solo con su empresa y sin las herramientas que reúnen todas
         $this->actingAs($deEmpresa)->get('/lineas/logisticos')
-            // Sus herramientas (cargas, auditoría) reúnen todas las empresas: no le aplican
-            ->assertInertia(fn (Assert $p) => $p->where('auth.permisos', fn ($permisos) => ! collect($permisos)->contains('cargas.ver'))->where('alcanceFijo', 'Ditransa'));
+            ->assertInertia(fn (Assert $p) => $p->where('auth.permisos', fn ($permisos) => ! collect($permisos)->contains('auditoria.ver'))->where('alcanceFijo', 'Ditransa'));
         $this->actingAs($propio)->get('/lineas/logisticos')
-            ->assertInertia(fn (Assert $p) => $p->where('auth.permisos', fn ($permisos) => collect($permisos)->contains('cargas.ver'))->where('alcanceFijo', null));
+            ->assertInertia(fn (Assert $p) => $p->where('auth.permisos', fn ($permisos) => collect($permisos)->contains('auditoria.ver'))->where('alcanceFijo', null));
     }
 
     public function test_un_inactivo_que_envia_un_patch_es_redirigido_con_303(): void

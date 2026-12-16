@@ -27,7 +27,8 @@ export function AvisoBorrador({ onDescartar, className }: { onDescartar: () => v
             <button
                 type="button"
                 onClick={descartar}
-                className="text-primary focus-visible:ring-ring -my-1 min-h-8 rounded-sm font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+                // Con aire a los lados para el anillo del foco; el margen negativo deja el texto alineado al borde
+                className="text-primary focus-visible:ring-ring -mx-2 -my-1 min-h-8 rounded-sm px-2 font-semibold hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
             >
                 Empezar de nuevo
             </button>

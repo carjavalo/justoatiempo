@@ -337,6 +337,9 @@ class OperacionLineasTest extends TestCase
 
     public function test_el_informe_diario_resume_la_jornada_y_se_descarga_en_excel(): void
     {
+        // Ana tiene su cargo general y otro en su asignación de Bodegas: el informe y su Excel dicen el de allí
+        $this->ana->update(['cargo' => 'Aseadora']);
+        $this->ana->asignaciones()->update(['cargo' => 'Operaria de aseo']);
         $programacion = Programacion::create(['fecha' => today(), 'linea_servicio_id' => $this->aseo->id, 'empresa_id' => $this->bodegas->id, 'personas_requeridas' => 2, 'observaciones' => 'Lavado de tanques']);
         $programacion->asignaciones()->create(['user_id' => $this->ana->id, 'hora_entrada' => '06:00', 'hora_salida' => '14:00', 'asistencia' => EstadoAsistencia::Asistio]);
         $programacion->asignaciones()->create(['user_id' => $this->luis->id, 'asistencia' => EstadoAsistencia::Falta]);
@@ -354,6 +357,7 @@ class OperacionLineasTest extends TestCase
             ->where('resumen.cobertura', 50)
             ->where('resumen.faltas', 1)
             ->where('resumen.novedades', 1)
+            ->where('lugares.0.personas.0.cargo', 'Operaria de aseo')
             ->where('lugares.0.personas.1.nombre', 'Luis Mora')
             ->where('lugares.0.personas.1.novedades.0', 'Inasistencia: No avisó.'));
 
@@ -374,6 +378,7 @@ class OperacionLineasTest extends TestCase
         $this->assertSame(['Informe Diario', 'Novedades', 'Resumen por lugar'], $libro->getSheetNames());
         $hoja = $libro->getSheet(0);
         $this->assertSame('Ana Ríos', $hoja->getCell('C5')->getValue());
+        $this->assertSame('Operaria de aseo', $hoja->getCell('E5')->getValue());
         $this->assertSame('06:00 a 14:00', $hoja->getCell('F5')->getValue());
         $this->assertSame('No asistió', $hoja->getCell('G6')->getValue());
         $this->assertSame('Inasistencia: No avisó.', $hoja->getCell('J6')->getValue());

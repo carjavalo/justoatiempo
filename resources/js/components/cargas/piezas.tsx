@@ -1,7 +1,7 @@
 import { Panel } from '@/components/dashboard/piezas';
+import { AlertTriangle, Ban, Check, CheckCircle2, EnRevision, MapPin, type TipoIcono } from '@/components/iconos';
 import { fmt } from '@/lib/formato';
 import { cn } from '@/lib/utils';
-import { AlertTriangle, Ban, Check, CheckCircle2, EnRevision, type TipoIcono } from '@/components/iconos';
 import { type ReactNode, useState } from 'react';
 
 export interface ErrorFila {
@@ -100,8 +100,31 @@ export function Cifra({
     );
 }
 
-/** Pasos del flujo de carga. */
-export function Pasos({ actual }: { actual: 1 | 2 | 3 | 4 }) { // 4 = todos completados
+/**
+ * La operación elegida al subir la carga y lo que el archivo traía de otras: esas filas solo se cuentan (no se muestran
+ * sus nombres ni se importan aquí).
+ */
+export function OperacionDeLaCarga({ operacion, filasOtras, ordenesOtras }: { operacion: string; filasOtras: number; ordenesOtras?: number }) {
+    return (
+        <p className="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-pretty">
+            <span className="text-foreground inline-flex items-center gap-1.5 font-semibold">
+                <MapPin className="text-primary size-4 shrink-0" aria-hidden="true" />
+                <span className="sr-only">Operación: </span>
+                {operacion}
+            </span>
+            {filasOtras > 0 && (
+                <span>
+                    · {fmt.numero(filasOtras)} {filasOtras === 1 ? 'fila' : 'filas'}
+                    {ordenesOtras ? ` (${fmt.numero(ordenesOtras)} ${ordenesOtras === 1 ? 'orden' : 'órdenes'})` : ''} de otras operaciones: no se
+                    muestran ni se importan aquí
+                </span>
+            )}
+        </p>
+    );
+}
+
+/** Pasos del flujo de carga (4 = todos completados). */
+export function Pasos({ actual }: { actual: 1 | 2 | 3 | 4 }) {
     const pasos = ['Subir archivo', 'Revisar', 'Importar'];
     return (
         <ol role="list" aria-label="Pasos de la carga" className="flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -143,7 +166,10 @@ export function ListaAdvertencias({ advertencias }: { advertencias: Advertencia[
         <Panel titulo="Advertencias" descripcion="No impiden importar. Conviene corregirlas en los datos maestros.">
             <ul role="list" className="grid gap-3 md:grid-cols-2">
                 {advertencias.map((a) => (
-                    <li key={a.tipo} className="bg-warning-soft/60 rounded-xl border border-[color-mix(in_oklab,var(--status-warning)_25%,transparent)] p-4">
+                    <li
+                        key={a.tipo}
+                        className="bg-warning-soft/60 rounded-xl border border-[color-mix(in_oklab,var(--status-warning)_25%,transparent)] p-4"
+                    >
                         <p className="flex items-center gap-2 text-sm font-bold">
                             <AlertTriangle className="text-warning size-4 shrink-0" aria-hidden="true" />
                             {a.titulo}
@@ -154,7 +180,10 @@ export function ListaAdvertencias({ advertencias }: { advertencias: Advertencia[
                                 {a.items.slice(0, MAX_ITEMS).map((it) => (
                                     <li key={it.valor} className="bg-card rounded-md border px-2 py-0.5 text-xs">
                                         <span className="font-semibold">{it.valor}</span>
-                                        <span className="text-muted-foreground"> · {it.ordenes} {it.ordenes === 1 ? 'orden' : 'órdenes'}</span>
+                                        <span className="text-muted-foreground">
+                                            {' '}
+                                            · {it.ordenes} {it.ordenes === 1 ? 'orden' : 'órdenes'}
+                                        </span>
                                     </li>
                                 ))}
                                 {a.items.length > MAX_ITEMS && (
@@ -184,7 +213,12 @@ export function TablaErrores({ errores, total, titulo = 'Filas que no se importa
             descripcion={`${fmt.numero(total)} ${total === 1 ? 'problema encontrado' : 'problemas encontrados'}. El número de fila corresponde al del archivo en Excel.`}
             cuerpoClassName="px-0 pb-2"
         >
-            <div className="focus-visible:ring-ring relative overflow-x-auto focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset" tabIndex={0} role="region" aria-label="Filas que no se importan, desplazable">
+            <div
+                className="focus-visible:ring-ring relative overflow-x-auto focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+                tabIndex={0}
+                role="region"
+                aria-label="Filas que no se importan, desplazable"
+            >
                 <table className="w-full min-w-[640px] text-left text-sm">
                     <caption className="sr-only">{titulo}</caption>
                     <thead className="text-muted-foreground border-y text-[0.72rem] tracking-wide uppercase">
@@ -209,7 +243,10 @@ export function TablaErrores({ errores, total, titulo = 'Filas que no se importa
                                 <td className="tabular py-2.5 pl-5 font-bold">{e.fila}</td>
                                 <td className="px-3 py-2.5 whitespace-nowrap">{e.campo}</td>
                                 <td className="px-3 py-2.5">{e.mensaje}</td>
-                                <td className="text-muted-foreground max-w-48 truncate py-2.5 pr-5 pl-3 font-mono text-xs" title={e.valor ?? undefined}>
+                                <td
+                                    className="text-muted-foreground max-w-48 truncate py-2.5 pr-5 pl-3 font-mono text-xs"
+                                    title={e.valor ?? undefined}
+                                >
                                     {e.valor ?? '—'}
                                 </td>
                             </tr>
@@ -219,13 +256,20 @@ export function TablaErrores({ errores, total, titulo = 'Filas que no se importa
             </div>
             {errores.length > FILAS_VISIBLES && (
                 <div className="border-t px-5 pt-2">
-                    <button type="button" onClick={() => setTodas((t) => !t)} className="text-primary text-xs font-semibold hover:underline" aria-expanded={todas}>
+                    <button
+                        type="button"
+                        onClick={() => setTodas((t) => !t)}
+                        className="text-primary text-xs font-semibold hover:underline"
+                        aria-expanded={todas}
+                    >
                         {todas ? 'Ver menos' : `Ver los ${errores.length} problemas`}
                     </button>
                 </div>
             )}
             {total > errores.length && (
-                <p className="text-muted-foreground px-5 pt-2 text-xs">Se muestran los primeros {errores.length}; corrige el archivo y vuelve a subirlo para revisar el resto.</p>
+                <p className="text-muted-foreground px-5 pt-2 text-xs">
+                    Se muestran los primeros {errores.length}; corrige el archivo y vuelve a subirlo para revisar el resto.
+                </p>
             )}
         </Panel>
     );

@@ -1,5 +1,6 @@
-import { ConfirmarEliminar } from '@/components/admin/acciones';
+import { BotonFila, ConfirmarEliminar, HuecoFila, MasAcciones } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
+import { claseFocoLista, propsLista } from '@/components/admin/piezas';
 import { Panel } from '@/components/dashboard/piezas';
 import { DialogoFormulario } from '@/components/dialogo-formulario';
 import {
@@ -10,7 +11,6 @@ import {
     CheckCircle2,
     ChevronDown,
     Info,
-    MoreHorizontal,
     Pencil,
     Plus,
     Search,
@@ -127,14 +127,23 @@ const VISTA: Record<Asistencia, { icono: typeof CheckCircle2; clase: string }> =
 
 /**
  * Columnas de cada persona desde 1280 px: persona · turno · (vehículo y ruta) · asistencia (no en un día que aún no
- * llega) · quitar. Escritas enteras para que Tailwind las genere.
+ * llega) · acciones. Escritas enteras para que Tailwind las genere. El ancho de las acciones lo da ANCHO_ACCIONES_PERSONA.
  */
 const COLUMNAS = {
-    linea: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_19.5rem_2rem]',
-    lineaFutura: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_2rem]',
-    logistica: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_minmax(0,0.9fr)_19.5rem_2rem]',
-    logisticaFutura: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_minmax(0,0.9fr)_2rem]',
+    linea: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_19.5rem_var(--ancho-acciones)]',
+    lineaFutura: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_var(--ancho-acciones)]',
+    logistica: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_minmax(0,0.9fr)_19.5rem_var(--ancho-acciones)]',
+    logisticaFutura: 'xl:grid-cols-[minmax(0,1fr)_8.5rem_minmax(0,0.9fr)_var(--ancho-acciones)]',
 };
+
+/**
+ * Quitar y el ⋯ de cada persona (components/admin/acciones.tsx): con mouse, dos botones de 36 px y su separación; con el
+ * dedo, Quitar lleva su palabra y los botones miden 40 px. Sin permiso de editar no hay acciones ni columna.
+ */
+const ANCHO_ACCIONES_PERSONA = '[--ancho-acciones:8rem] [@media(pointer:fine)]:[--ancho-acciones:4.75rem]';
+
+/** Los formularios de la página: el botón que los abrió recibe el foco al cerrarlos. */
+type ConFoco = { focoAlCerrar: HTMLElement | null };
 
 const turno = (p: { entrada: string | null; salida: string | null }) => (p.entrada ? `${p.entrada}${p.salida ? ` a ${p.salida}` : ''}` : null);
 
@@ -174,6 +183,34 @@ export default function Programacion({
     const [quitando, setQuitando] = useState<{ titulo: string; texto: string; url: string } | null>(null);
     const [moviendo, setMoviendo] = useState<{ persona: Persona; desde: Lugar } | null>(null);
     const asistencia = useColaAsistencia();
+    // El botón que abrió un formulario: recibe el foco al cerrarlo (en Safari un clic no enfoca el botón)
+    const [origen, setOrigen] = useState<HTMLElement | null>(null);
+    const desde =
+        <T,>(abrir: (valor: T) => void) =>
+        (valor: T, boton: HTMLElement | null) => {
+            setOrigen(boton);
+            abrir(valor);
+        };
+    // Al quitar algo: el botón Quitar (si se cancela, el foco vuelve ahí) y, si su lugar desaparece, a dónde pasa el foco
+    const botonQuitar = useRef<HTMLElement | null>(null);
+    const focoTrasQuitar = useRef<HTMLElement | null>(null);
+    const tarjetas = useRef<HTMLDivElement>(null);
+    const quitar = (boton: HTMLElement, foco: HTMLElement | null, datos: { titulo: string; texto: string; url: string }) => {
+        botonQuitar.current = boton;
+        focoTrasQuitar.current = foco;
+        setQuitando(datos);
+    };
+    // El lugar siguiente (o el anterior) al de este botón: su primer botón de fila (o, si no tiene, su primer botón)
+    // recibe el foco si el lugar se quita. Solo uno visible: en el teléfono "Marcar presentes" está oculto y el foco
+    // caería al body
+    const lugarVecino = (boton: HTMLElement) => {
+        const todas = Array.from(tarjetas.current?.children ?? []);
+        const i = todas.findIndex((t) => t.contains(boton));
+        const otra = i < 0 ? undefined : (todas[i + 1] ?? todas[i - 1]);
+        const primero = (selector: string) =>
+            Array.from(otra?.querySelectorAll<HTMLElement>(selector) ?? []).find((b) => b.getClientRects().length > 0) ?? null;
+        return primero('[data-boton-fila]:not([disabled])') ?? primero('button:not([disabled])');
+    };
 
     const ir = (cambios: { fecha?: string; lugar?: string }) => {
         const params = { fecha: cambios.fecha ?? fecha, lugar: cambios.lugar !== undefined ? cambios.lugar : filtros.lugar };
@@ -229,15 +266,15 @@ export default function Programacion({
                     {/* Sin programación, cada lugar se programa desde la lista del día vacío */}
                     {editar && programaciones.length > 0 && (
                         <>
-                            <Button className="h-9 rounded-lg text-xs font-semibold" onClick={() => setNuevo({ lugar: '' })}>
+                            <Button className="h-9 rounded-lg text-xs font-semibold" onClick={(e) => desde(setNuevo)({ lugar: '' }, e.currentTarget)}>
                                 <Plus className="size-4" aria-hidden="true" />
                                 Programar un lugar
                             </Button>
                             <Button
                                 variant="outline"
                                 className="text-critical hover:text-critical h-9 rounded-lg text-xs font-semibold"
-                                onClick={() =>
-                                    setQuitando({
+                                onClick={(e) =>
+                                    quitar(e.currentTarget, null, {
                                         titulo: `¿Quitar la programación del ${fechaDia(fecha)}?`,
                                         texto: 'Se quitan todos los lugares de este día con sus personas, para programarlo desde cero o copiar otro día. No se borra nada: la asistencia registrada queda en el historial, con quién y cuándo se quitó.',
                                         url: route('programacion.dia.destroy', { linea: linea.slug, fecha }),
@@ -276,7 +313,7 @@ export default function Programacion({
                         )
                     }
                     lugares={editar ? porProgramar : []}
-                    onProgramar={(clave) => setNuevo({ lugar: clave })}
+                    onProgramar={(clave, boton) => desde(setNuevo)({ lugar: clave }, boton)}
                 />
             ) : (
                 <>
@@ -296,39 +333,48 @@ export default function Programacion({
                         </p>
                     )}
 
-                    {programaciones.map((p) => (
-                        <LugarProgramado
-                            key={p.id}
-                            lugar={p}
-                            logistica={linea.logistica}
-                            estados={estados}
-                            editar={editar}
-                            registrar={registrar}
-                            futuro={esFutura}
-                            asistencia={asistencia}
-                            otras={otrasDe(p).length}
-                            hayOtrosLugares={programaciones.length > 1}
-                            onEditar={() => setEditando(p)}
-                            onAgregar={() => setAgregando(p)}
-                            onTurno={setTurnoDe}
-                            onDetalle={setDetalleDe}
-                            onMover={(persona) => setMoviendo({ persona, desde: p })}
-                            onQuitarPersona={(persona) =>
-                                setQuitando({
-                                    titulo: `¿Quitar a ${persona.nombre}?`,
-                                    texto: `Ya no estará en la programación de ${p.lugar} este día. Si tenía asistencia, queda en el historial.`,
-                                    url: route('programacion.personas.destroy', persona.id),
-                                })
-                            }
-                            onQuitar={() =>
-                                setQuitando({
-                                    titulo: `¿Quitar la programación de ${p.lugar}?`,
-                                    texto: 'Se quitan también las personas programadas allí este día. No se borra nada: la asistencia registrada queda en el historial.',
-                                    url: route('programacion.destroy', p.id),
-                                })
-                            }
-                        />
-                    ))}
+                    <div ref={tarjetas} className="flex flex-col gap-6">
+                        {programaciones.map((p) => (
+                            <LugarProgramado
+                                key={p.id}
+                                lugar={p}
+                                logistica={linea.logistica}
+                                estados={estados}
+                                editar={editar}
+                                registrar={registrar}
+                                futuro={esFutura}
+                                asistencia={asistencia}
+                                otras={otrasDe(p).length}
+                                hayOtrosLugares={programaciones.length > 1}
+                                onEditar={(boton) => desde(setEditando)(p, boton)}
+                                onAgregar={(boton) => desde(setAgregando)(p, boton)}
+                                onTurno={desde(setTurnoDe)}
+                                onDetalle={desde(setDetalleDe)}
+                                onMover={(persona, boton) => desde(setMoviendo)({ persona, desde: p }, boton)}
+                                onQuitarPersona={(persona, boton) =>
+                                    // Si era la única, la lista desaparece: el foco pasa a las acciones del lugar
+                                    quitar(
+                                        boton,
+                                        p.personas.length === 1
+                                            ? (boton.closest('section')?.querySelector<HTMLElement>('header [data-boton-fila]') ?? null)
+                                            : null,
+                                        {
+                                            titulo: `¿Quitar a ${persona.nombre}?`,
+                                            texto: `Ya no estará en la programación de ${p.lugar} este día. Si tenía asistencia, queda en el historial.`,
+                                            url: route('programacion.personas.destroy', persona.id),
+                                        },
+                                    )
+                                }
+                                onQuitar={(boton) =>
+                                    quitar(boton, lugarVecino(boton), {
+                                        titulo: `¿Quitar la programación de ${p.lugar}?`,
+                                        texto: 'Se quitan también las personas programadas allí este día. No se borra nada: la asistencia registrada queda en el historial.',
+                                        url: route('programacion.destroy', p.id),
+                                    })
+                                }
+                            />
+                        ))}
+                    </div>
                 </>
             )}
 
@@ -342,23 +388,33 @@ export default function Programacion({
                         deshabilitada: programados.has(l.valor),
                         detalle: programados.has(l.valor) ? 'Ya está programado' : l.detalle,
                     }))}
+                    focoAlCerrar={origen}
                     onCerrar={() => setNuevo(null)}
                     // Programado el lugar, lo que sigue es elegir a quienes van
                     onProgramado={(p) => (p.candidatos.length > 0 || personasLinea.length > 0) && setAgregando(p)}
                 />
             )}
-            {editando && <DialogoLugar linea={linea} fecha={fecha} lugar={editando} onCerrar={() => setEditando(null)} />}
-            {agregando && <DialogoPersonas lugar={agregando} otras={otrasDe(agregando)} onCerrar={() => setAgregando(null)} />}
+            {editando && <DialogoLugar linea={linea} fecha={fecha} lugar={editando} focoAlCerrar={origen} onCerrar={() => setEditando(null)} />}
+            {agregando && <DialogoPersonas lugar={agregando} otras={otrasDe(agregando)} focoAlCerrar={origen} onCerrar={() => setAgregando(null)} />}
             {moviendo && (
                 <DialogoMover
                     persona={moviendo.persona}
                     desde={moviendo.desde}
                     destinos={programaciones.filter((x) => x.id !== moviendo.desde.id)}
+                    focoAlCerrar={origen}
                     onCerrar={() => setMoviendo(null)}
                 />
             )}
-            {turnoDe && <DialogoTurno persona={turnoDe} logistica={linea.logistica} vehiculos={vehiculos} onCerrar={() => setTurnoDe(null)} />}
-            {detalleDe && <DialogoAsistencia persona={detalleDe} estados={estados} onCerrar={() => setDetalleDe(null)} />}
+            {turnoDe && (
+                <DialogoTurno
+                    persona={turnoDe}
+                    logistica={linea.logistica}
+                    vehiculos={vehiculos}
+                    focoAlCerrar={origen}
+                    onCerrar={() => setTurnoDe(null)}
+                />
+            )}
+            {detalleDe && <DialogoAsistencia persona={detalleDe} estados={estados} focoAlCerrar={origen} onCerrar={() => setDetalleDe(null)} />}
             {quitando && (
                 <ConfirmarEliminar
                     abierto
@@ -367,6 +423,8 @@ export default function Programacion({
                     verbo={{ accion: 'Quitar', procesando: 'Quitando…' }}
                     url={quitando.url}
                     onCerrar={() => setQuitando(null)}
+                    origen={botonQuitar}
+                    focoAlCerrar={focoTrasQuitar}
                 />
             )}
         </MarcoLinea>
@@ -375,15 +433,21 @@ export default function Programacion({
 
 /**
  * Los registros de asistencia van uno tras otro (una visita de Inertia cancela la anterior: con varios toques seguidos
- * se perdería alguno). Mientras se guardan, cada persona muestra ya lo que se marcó.
+ * se perdería alguno). Mientras se guardan, cada persona muestra ya lo que se marcó. Si el servidor no lo acepta (p. ej.
+ * ya quedó presente a la misma hora en otro lugar), vuelve a lo que tenía y el motivo se muestra junto a la persona.
  */
 function useColaAsistencia() {
     const cola = useRef(Promise.resolve());
     const [pendientes, setPendientes] = useState<Record<number, Asistencia | ''>>({});
+    const [errores, setErrores] = useState<Record<number, string>>({});
 
     const enviar = useCallback(
         (url: string, datos: Record<string, string | null>, metodo: 'patch' | 'post', marcas: Record<number, Asistencia | ''>) => {
+            // Lo de estas personas sale de la lista (de lo pendiente o de los motivos de rechazo)
+            const sin = <T,>(antes: Record<number, T>) =>
+                Object.fromEntries(Object.entries(antes).filter(([id]) => !(id in marcas))) as Record<number, T>;
             setPendientes((antes) => ({ ...antes, ...marcas }));
+            setErrores(sin);
             cola.current = cola.current.then(
                 () =>
                     new Promise<void>((listo) =>
@@ -391,12 +455,13 @@ function useColaAsistencia() {
                             preserveScroll: true,
                             // Conserva el foco y lo abierto: se registra a una persona tras otra sin perder el sitio
                             preserveState: true,
+                            onError: (e) => {
+                                const motivo = Object.values(e)[0];
+                                if (motivo)
+                                    setErrores((antes) => ({ ...antes, ...Object.fromEntries(Object.keys(marcas).map((id) => [id, motivo])) }));
+                            },
                             onFinish: () => {
-                                setPendientes((antes) => {
-                                    const resto = { ...antes };
-                                    Object.keys(marcas).forEach((id) => delete resto[Number(id)]);
-                                    return resto;
-                                });
+                                setPendientes(sin);
                                 listo();
                             },
                         }),
@@ -408,6 +473,7 @@ function useColaAsistencia() {
 
     return {
         pendientes,
+        errores,
         marcar: (p: Persona, valor: Asistencia | '') =>
             enviar(
                 route('programacion.asistencia', p.id),
@@ -439,7 +505,7 @@ function DiaVacio({
     texto: string;
     accion?: ReactNode;
     lugares?: OpcionSelector[];
-    onProgramar?: (clave: string) => void;
+    onProgramar?: (clave: string, boton: HTMLElement) => void;
 }) {
     return (
         <section aria-labelledby="dia-vacio" className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
@@ -467,7 +533,7 @@ function DiaVacio({
                                 <Button
                                     variant="outline"
                                     className="h-9 shrink-0 rounded-lg text-xs font-semibold"
-                                    onClick={() => onProgramar(l.valor)}
+                                    onClick={(e) => onProgramar(l.valor, e.currentTarget)}
                                 >
                                     <Plus className="size-4" aria-hidden="true" />
                                     Programar
@@ -505,19 +571,20 @@ function LugarProgramado({
     otras: number;
     /** Si ese día hay otro lugar programado al que pasar a alguien. */
     hayOtrosLugares: boolean;
-    onMover: (p: Persona) => void;
     logistica: boolean;
     estados: Props['estados'];
     editar: boolean;
     registrar: boolean;
     futuro: boolean;
     asistencia: Cola;
-    onEditar: () => void;
-    onAgregar: () => void;
-    onTurno: (p: Persona) => void;
-    onDetalle: (p: Persona) => void;
-    onQuitarPersona: (p: Persona) => void;
-    onQuitar: () => void;
+    /** Cada una recibe el botón que la abrió, para devolverle el foco al cerrar. */
+    onMover: (p: Persona, boton: HTMLElement | null) => void;
+    onEditar: (boton: HTMLElement) => void;
+    onAgregar: (boton: HTMLElement) => void;
+    onTurno: (p: Persona, boton: HTMLElement | null) => void;
+    onDetalle: (p: Persona, boton: HTMLElement | null) => void;
+    onQuitarPersona: (p: Persona, boton: HTMLElement) => void;
+    onQuitar: (boton: HTMLElement) => void;
 }) {
     const faltan = Math.max(0, lugar.requeridas - lugar.personas.length);
     const lista = useRef<HTMLUListElement>(null);
@@ -578,25 +645,21 @@ function LugarProgramado({
                 <>
                     {marcarTodos && botonTodos('hidden h-8 sm:inline-flex')}
                     {editar && (
-                        <>
-                            <Button
-                                variant="ghost"
-                                className="h-8 rounded-lg px-2.5 text-xs font-semibold"
-                                onClick={onEditar}
-                                aria-label={`Editar la programación de ${lugar.lugar}`}
-                            >
-                                Editar
-                            </Button>
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                className="text-critical size-8 rounded-lg"
-                                onClick={onQuitar}
-                                aria-label={`Quitar la programación de ${lugar.lugar}`}
-                            >
-                                <Trash2 className="size-4" aria-hidden="true" />
-                            </Button>
-                        </>
+                        <div className="flex items-center gap-1">
+                            <BotonFila
+                                texto="Editar"
+                                de={`la programación de ${lugar.lugar}`}
+                                icono={Pencil}
+                                onClick={(e) => onEditar(e.currentTarget)}
+                            />
+                            <BotonFila
+                                texto="Quitar"
+                                de={`la programación de ${lugar.lugar}`}
+                                icono={Trash2}
+                                peligro
+                                onClick={(e) => onQuitar(e.currentTarget)}
+                            />
+                        </div>
                     )}
                 </>
             }
@@ -608,7 +671,7 @@ function LugarProgramado({
                 <p className={cn('text-muted-foreground px-5 text-sm', !editar && 'pb-5')}>Aún no hay personas programadas aquí.</p>
             ) : (
                 // A sangre dentro de la tarjeta del lugar: una lista con divisiones, no otra tarjeta
-                <div className="border-t">
+                <div className={cn('border-t', editar ? ANCHO_ACCIONES_PERSONA : '[--ancho-acciones:0rem]')}>
                     <div
                         aria-hidden="true"
                         className={cn('text-muted-foreground hidden gap-x-4 border-b px-5 py-2 text-xs font-semibold xl:grid', columnas)}
@@ -619,14 +682,20 @@ function LugarProgramado({
                         {!futuro && <span>Asistencia</span>}
                         <span />
                     </div>
-                    <ul ref={lista} role="list" aria-label={`Personas programadas en ${lugar.lugar}`} className="divide-y">
+                    <ul
+                        ref={lista}
+                        role="list"
+                        aria-label={`Personas programadas en ${lugar.lugar}`}
+                        {...propsLista}
+                        className={cn('divide-y', claseFocoLista)}
+                    >
                         {lugar.personas.map((p, i) => (
                             <FilaPersona
                                 key={p.id}
                                 persona={p}
                                 onSubir={i > 0 ? () => ordenar(i, i - 1) : undefined}
                                 onBajar={i < lugar.personas.length - 1 ? () => ordenar(i, i + 1) : undefined}
-                                onMover={hayOtrosLugares ? () => onMover(p) : undefined}
+                                onMover={hayOtrosLugares ? (boton) => onMover(p, boton) : undefined}
                                 columnas={columnas}
                                 logistica={logistica}
                                 estados={estados}
@@ -634,9 +703,9 @@ function LugarProgramado({
                                 registrar={registrar}
                                 futuro={futuro}
                                 asistencia={asistencia}
-                                onTurno={() => onTurno(p)}
-                                onDetalle={() => onDetalle(p)}
-                                onQuitar={() => onQuitarPersona(p)}
+                                onTurno={(boton) => onTurno(p, boton)}
+                                onDetalle={(boton) => onDetalle(p, boton)}
+                                onQuitar={(boton) => onQuitarPersona(p, boton)}
                             />
                         ))}
                     </ul>
@@ -650,7 +719,7 @@ function LugarProgramado({
                         <Button
                             variant="outline"
                             className="h-9 rounded-lg text-xs font-semibold"
-                            onClick={onAgregar}
+                            onClick={(e) => onAgregar(e.currentTarget)}
                             disabled={lugar.candidatos.length === 0 && otras === 0}
                         >
                             <Plus className="size-4" aria-hidden="true" />
@@ -667,8 +736,9 @@ function LugarProgramado({
 }
 
 /**
- * Una persona programada. Desde 1280 px, una fila en columnas; debajo, apilada: nombre y turno arriba, la asistencia a
- * lo ancho (en el teléfono, sin desplazar nada de lado). El turno se cambia tocando la hora.
+ * Una persona programada. Desde 1280 px, una fila en columnas; debajo, apilada: nombre y turno arriba, sus acciones
+ * bajo el turno y la asistencia a lo ancho (en el teléfono, sin desplazar nada de lado). El turno se cambia tocando la
+ * hora. Quitar, a la vista; subir, bajar y pasar a otro lugar, en el ⋯ (components/admin/acciones.tsx).
  */
 function FilaPersona({
     persona: p,
@@ -690,7 +760,7 @@ function FilaPersona({
     /** Sin función, no se ofrece (la primera no sube, la última no baja, sin otro lugar no se mueve). */
     onSubir?: () => void;
     onBajar?: () => void;
-    onMover?: () => void;
+    onMover?: (boton: HTMLElement | null) => void;
     columnas: string;
     logistica: boolean;
     estados: Props['estados'];
@@ -698,17 +768,25 @@ function FilaPersona({
     registrar: boolean;
     futuro: boolean;
     asistencia: Cola;
-    onTurno: () => void;
-    onDetalle: () => void;
-    onQuitar: () => void;
+    onTurno: (boton: HTMLElement | null) => void;
+    onDetalle: (boton: HTMLElement | null) => void;
+    onQuitar: (boton: HTMLElement) => void;
 }) {
     const horas = turno(p);
     const valor = asistencia.pendientes[p.id] !== undefined ? asistencia.pendientes[p.id] || null : p.asistencia;
     const texto = (v: Asistencia) => estados.find((e) => e.valor === v)?.texto ?? v;
+    const error = asistencia.errores[p.id];
+    // Lo que se abre desde el ⋯ le devuelve el foco al ⋯ (el elemento del menú ya no existe al cerrar)
+    const mas = useRef<HTMLButtonElement>(null);
+    const conMas = Boolean(onSubir || onBajar || onMover);
 
     return (
-        <li className={cn('grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-x-3 gap-y-2.5 px-5 py-3.5 xl:items-center xl:gap-x-4', columnas)}>
-            <div className="min-w-0">
+        <li
+            data-fila=""
+            className={cn('grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2.5 px-5 py-3.5 xl:items-center xl:gap-x-4', columnas)}
+        >
+            {/* Apilada, ocupa también el renglón de las acciones (bajo el turno) */}
+            <div className={cn('min-w-0', editar && 'row-span-2 xl:row-span-1')}>
                 <p className="truncate text-sm font-semibold" title={p.nombre}>
                     {p.nombre}
                 </p>
@@ -725,7 +803,7 @@ function FilaPersona({
                 {editar ? (
                     <button
                         type="button"
-                        onClick={onTurno}
+                        onClick={(e) => onTurno(e.currentTarget)}
                         className="group/turno hover:bg-muted focus-visible:ring-ring -mx-1.5 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm tabular-nums transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
                     >
                         {horas ?? <span className="text-muted-foreground text-xs">Sin turno</span>}
@@ -744,7 +822,7 @@ function FilaPersona({
             </div>
 
             {logistica && (
-                <div className="col-span-3 min-w-0 xl:col-span-1">
+                <div className="col-span-2 min-w-0 xl:col-span-1">
                     {p.placa || p.ruta ? (
                         <>
                             <p className="font-mono text-sm font-semibold">{p.placa ?? 'Sin vehículo'}</p>
@@ -761,7 +839,7 @@ function FilaPersona({
             )}
 
             {!futuro && (
-                <div className="col-span-3 flex min-w-0 flex-col items-start gap-1 xl:col-span-1">
+                <div className="col-span-2 flex min-w-0 flex-col items-start gap-1 xl:col-span-1">
                     {registrar ? (
                         <ControlAsistencia
                             persona={p}
@@ -776,6 +854,12 @@ function FilaPersona({
                     ) : (
                         <span className="text-muted-foreground text-sm">Sin registrar</span>
                     )}
+                    {error && (
+                        <p role="alert" className="text-critical flex items-start gap-1 text-xs font-medium">
+                            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                            {error}
+                        </p>
+                    )}
                     {(p.llegada || p.observacion || (registrar && p.asistencia && p.asistencia !== 'asistio')) && (
                         <p className="text-muted-foreground flex flex-wrap items-baseline gap-x-2 text-xs">
                             {(p.llegada || p.observacion) && (
@@ -784,8 +868,9 @@ function FilaPersona({
                             {registrar && p.asistencia && (p.asistencia !== 'asistio' || p.llegada || p.observacion) && (
                                 <button
                                     type="button"
-                                    onClick={onDetalle}
-                                    className="text-primary focus-visible:ring-ring rounded-sm font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+                                    onClick={(e) => onDetalle(e.currentTarget)}
+                                    // 24 px de alto aunque el texto sea pequeño (WCAG 2.5.8)
+                                    className="text-primary focus-visible:ring-ring inline-flex min-h-6 items-center rounded-sm font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
                                 >
                                     {p.llegada || p.observacion
                                         ? 'Cambiar'
@@ -802,17 +887,18 @@ function FilaPersona({
                 </div>
             )}
 
-            {/* Arriba a la derecha cuando va apilada; al final de la fila en columnas */}
-            <div className="col-start-3 row-start-1 flex w-8 justify-end xl:col-start-auto xl:row-start-auto">
-                {editar && (
-                    <DropdownMenu modal={false}>
-                        <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground -my-1 size-8 rounded-lg">
-                                <MoreHorizontal className="size-5" aria-hidden="true" />
-                                <span className="sr-only">Más acciones para {p.nombre}</span>
-                            </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="min-w-48">
+            {/* Bajo el turno cuando va apilada; al final de la fila en columnas */}
+            {editar && (
+                <div className="col-start-2 row-start-2 flex items-center justify-end gap-1 xl:col-start-auto xl:row-start-auto">
+                    <BotonFila
+                        texto="Quitar"
+                        de={`a ${p.nombre} de la programación`}
+                        icono={Trash2}
+                        peligro
+                        onClick={(e) => onQuitar(e.currentTarget)}
+                    />
+                    {conMas ? (
+                        <MasAcciones ref={mas} de={p.nombre}>
                             {onSubir && (
                                 <DropdownMenuItem onSelect={onSubir} className="gap-2">
                                     <ArrowUp className="size-4" aria-hidden="true" />
@@ -826,20 +912,18 @@ function FilaPersona({
                                 </DropdownMenuItem>
                             )}
                             {onMover && (
-                                <DropdownMenuItem onSelect={onMover} className="gap-2">
+                                <DropdownMenuItem onSelect={() => onMover(mas.current)} className="gap-2">
                                     <ArrowRight className="size-4" aria-hidden="true" />
                                     Pasar a otro lugar
                                 </DropdownMenuItem>
                             )}
-                            {(onSubir || onBajar || onMover) && <DropdownMenuSeparator />}
-                            <DropdownMenuItem onSelect={onQuitar} className="text-critical focus:text-critical gap-2">
-                                <Trash2 className="size-4" aria-hidden="true" />
-                                Quitar de la programación
-                            </DropdownMenuItem>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                )}
-            </div>
+                        </MasAcciones>
+                    ) : (
+                        // El lugar del ⋯, para que Quitar quede en la misma columna en todas las filas (con mouse)
+                        <HuecoFila />
+                    )}
+                </div>
+            )}
         </li>
     );
 }
@@ -863,9 +947,11 @@ function ControlAsistencia({
     texto: (v: Asistencia) => string;
     onMarcar: (v: Asistencia | '') => void;
     /** Abre la observación (con "Asistió" sin observación, desde el menú: no hace falta a la vista en cada fila). */
-    onObservacion: () => void;
+    onObservacion: (boton: HTMLElement | null) => void;
 }) {
     const barra = useRef<HTMLDivElement>(null);
+    // "Otra" abre el menú de la observación: recibe el foco al cerrar el formulario
+    const botonOtra = useRef<HTMLButtonElement>(null);
     const otra = valor && OTRAS.includes(valor) ? valor : null;
     const marcadaEn = valor ? (otra ? DIRECTAS.length : DIRECTAS.findIndex((d) => d.valor === valor)) : 0;
     const [enfocada, setEnfocada] = useState<number | null>(null);
@@ -916,6 +1002,7 @@ function ControlAsistencia({
             <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
                     <button
+                        ref={botonOtra}
                         type="button"
                         data-opcion
                         tabIndex={parada === DIRECTAS.length ? 0 : -1}
@@ -937,7 +1024,7 @@ function ControlAsistencia({
                         </DropdownMenuItem>
                     ))}
                     {valor === 'asistio' && !persona.observacion && (
-                        <DropdownMenuItem onSelect={onObservacion} className="gap-2">
+                        <DropdownMenuItem onSelect={() => onObservacion(botonOtra.current)} className="gap-2">
                             <Pencil className="size-4" aria-hidden="true" />
                             Añadir una observación
                         </DropdownMenuItem>
@@ -978,9 +1065,10 @@ function DialogoLugar({
     lugares,
     elegido = '',
     lugar,
+    focoAlCerrar,
     onCerrar,
     onProgramado,
-}: {
+}: ConFoco & {
     linea: Props['linea'];
     fecha: string;
     lugares?: OpcionSelector[];
@@ -1027,6 +1115,7 @@ function DialogoLugar({
         <DialogoFormulario
             titulo={lugar ? `Programación de ${lugar.lugar}` : 'Programar un lugar'}
             descripcion={`Para el ${fmt.fechaLarga(fecha)}. ${lugar ? '' : 'Después eliges a las personas que van.'}`}
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
@@ -1087,7 +1176,7 @@ function DialogoLugar({
     );
 }
 
-function DialogoPersonas({ lugar, otras, onCerrar }: { lugar: Lugar; otras: Candidato[]; onCerrar: () => void }) {
+function DialogoPersonas({ lugar, otras, focoAlCerrar, onCerrar }: ConFoco & { lugar: Lugar; otras: Candidato[]; onCerrar: () => void }) {
     const form = useForm<{ personas: number[]; hora_entrada: string; hora_salida: string }>({ personas: [], hora_entrada: '', hora_salida: '' });
     const borrador = useBorradorAlAbrir('programacion-personas', lugar.id, form);
     const [buscar, setBuscar] = useState('');
@@ -1129,6 +1218,7 @@ function DialogoPersonas({ lugar, otras, onCerrar }: { lugar: Lugar; otras: Cand
         <DialogoFormulario
             titulo={`Agregar personas a ${lugar.lugar}`}
             descripcion={`Primero, quienes trabajan aquí; también puedes programar a cualquiera de la línea.${faltan ? ` ${faltan === 1 ? 'Falta 1' : `Faltan ${faltan}`} para completar las requeridas.` : ''}`}
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
@@ -1230,8 +1320,9 @@ function DialogoTurno({
     persona,
     logistica,
     vehiculos,
+    focoAlCerrar,
     onCerrar,
-}: {
+}: ConFoco & {
     persona: Persona;
     logistica: boolean;
     vehiculos: OpcionSelector[];
@@ -1261,6 +1352,7 @@ function DialogoTurno({
         <DialogoFormulario
             titulo={logistica ? `Turno y vehículo de ${persona.nombre}` : `Turno de ${persona.nombre}`}
             descripcion="Las horas son opcionales."
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
@@ -1314,7 +1406,12 @@ function DialogoTurno({
     );
 }
 
-function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; estados: Props['estados']; onCerrar: () => void }) {
+function DialogoAsistencia({
+    persona,
+    estados,
+    focoAlCerrar,
+    onCerrar,
+}: ConFoco & { persona: Persona; estados: Props['estados']; onCerrar: () => void }) {
     const form = useForm({ asistencia: persona.asistencia ?? '', hora_llegada: persona.llegada ?? '', observacion: persona.observacion ?? '' });
     // El estado se marca afuera (y puede cambiar mientras tanto): solo se recuerdan la hora y la observación
     const borrador = useBorradorAlAbrir('programacion-asistencia', persona.id, form, ['asistencia']);
@@ -1335,6 +1432,7 @@ function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; e
         <DialogoFormulario
             titulo={`Asistencia de ${persona.nombre}`}
             descripcion={estados.find((e) => e.valor === persona.asistencia)?.texto ?? ''}
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
@@ -1373,7 +1471,13 @@ function DialogoAsistencia({ persona, estados, onCerrar }: { persona: Persona; e
 }
 
 /** Pasa a una persona programada a otro lugar del mismo día, con su turno y su asistencia. */
-function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona; desde: Lugar; destinos: Lugar[]; onCerrar: () => void }) {
+function DialogoMover({
+    persona,
+    desde,
+    destinos,
+    focoAlCerrar,
+    onCerrar,
+}: ConFoco & { persona: Persona; desde: Lugar; destinos: Lugar[]; onCerrar: () => void }) {
     const form = useForm<{ programacion_id: string }>({ programacion_id: '' });
     const borrador = useBorradorAlAbrir('programacion-mover', persona.id, form);
     const opciones = destinos.map((d) => {
@@ -1397,6 +1501,7 @@ function DialogoMover({ persona, desde, destinos, onCerrar }: { persona: Persona
         <DialogoFormulario
             titulo={`Pasar a ${persona.nombre} a otro lugar`}
             descripcion={`Sale de ${desde.lugar} y pasa al lugar que elijas este mismo día, con su turno y su asistencia.`}
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}

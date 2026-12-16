@@ -10,16 +10,33 @@ use Illuminate\Database\Eloquent\Builder;
 /**
  * El día de una línea sin Drivin para quien mira, en el orden en que pasa: la programación de hoy, su asistencia y las
  * novedades sin cerrar. Lo muestran el inicio (en la tarjeta de la línea) y el tablero de la línea (arriba, en "Hoy"),
- * para que los dos digan lo mismo. Cada parte es null si su rol no la ve.
+ * para que los dos digan lo mismo. Cada parte es null si su rol no la ve o si en la línea ve solo lo suyo.
  */
 final class DiaLinea
 {
+    private ?bool $soloLoSuyo = null;
+
     public function __construct(private readonly User $user, private readonly OperacionLinea $op) {}
+
+    /**
+     * Si en esta línea ve solo lo suyo: el auxiliar, o quien en ella solo trabaja (OperacionLinea::soloLoSuyoEn). Su día
+     * son sus turnos, no la programación ni las novedades de los demás (como en DiaLogistica).
+     */
+    public function soloLoSuyo(): bool
+    {
+        return $this->soloLoSuyo ??= OperacionLinea::soloLoSuyoEn($this->user, $this->op->linea);
+    }
+
+    /** Quien ve la operación de la línea (no solo lo suyo) y tiene el permiso en ella. */
+    private function veLaOperacion(string $permiso): bool
+    {
+        return $this->user->puedeEnLinea($permiso, $this->op->linea) && ! $this->soloLoSuyo();
+    }
 
     /** La programación de hoy con su asistencia, en lo que ve (si su rol ve la programación). */
     public function hoy(): ?array
     {
-        if (! $this->user->puedeEnLinea('programacion.ver', $this->op->linea)) {
+        if (! $this->veLaOperacion('programacion.ver')) {
             return null;
         }
 
@@ -37,7 +54,7 @@ final class DiaLinea
     /** Cuántas novedades siguen sin cerrar, cuántas son graves y a dónde ir (si su rol ve las novedades). */
     public function novedades(): ?array
     {
-        if (! $this->user->puedeEnLinea('novedades.ver', $this->op->linea)) {
+        if (! $this->veLaOperacion('novedades.ver')) {
             return null;
         }
         $t = $this->pendientes()->selectRaw("count(*) as total, sum(gravedad = 'grave') as graves")->toBase()->first();

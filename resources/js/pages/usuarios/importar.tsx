@@ -28,6 +28,9 @@ interface FilaImportacion {
     arl_entidad: string | null;
     operacion: string | null;
     empresaId: number | null;
+    /** Dónde queda asignada (empresa, y su sede y sucursal si el archivo las trae) y con qué líneas; sin lugar, sin asignación. */
+    lugar: string | null;
+    lineasNombres: string[];
     /** Los datos que se le completan a quien ya estaba registrado. */
     completa: string[];
     errores: string[];
@@ -62,6 +65,7 @@ const COLUMNAS = [
     ['PRIMER APELLIDO y SEGUNDO APELLIDO', 'o una sola columna APELLIDOS'],
     ['CARGO', 'como va en el carnet'],
     ['OPERACIÓN', 'la empresa donde presta el servicio'],
+    ['SEDE, SUCURSAL y LÍNEA', 'opcionales; sin ellas queda en toda la empresa, con sus líneas'],
     ['CIUDAD, TELÉFONO y CORREO', ''],
     ['FECHA NACIMIENTO y FECHA DE INGRESO', ''],
     ['RH, EPS y ARL', 'van en el carnet; sin ARL, queda SURA'],
@@ -314,7 +318,7 @@ function RevisionArchivo({ revision, roles, rolPorDefecto, empresas, puedeAsigna
                             </h2>
                             <p className="text-muted-foreground mt-1 text-xs">
                                 {puedeAsignar
-                                    ? 'Las personas nuevas quedan asignadas a esa empresa, con sus líneas, desde su fecha de ingreso.'
+                                    ? 'Las personas nuevas quedan asignadas a esa empresa, con sus líneas, desde su fecha de ingreso; quienes vuelven, desde hoy (así no se cruzan con lo que ya terminaron).'
                                     : 'Tu rol no crea asignaciones: las personas nuevas quedan sin asignar y se asignan después en Asignaciones.'}
                             </p>
                         </div>
@@ -405,7 +409,7 @@ function RevisionArchivo({ revision, roles, rolPorDefecto, empresas, puedeAsigna
                             Contacto
                         </th>
                         <th scope="col" className={claseTh}>
-                            Empresa
+                            Dónde queda
                         </th>
                         <th scope="col" className={claseTh}>
                             Qué pasa
@@ -453,9 +457,16 @@ function RevisionArchivo({ revision, roles, rolPorDefecto, empresas, puedeAsigna
                                 )}
                             </td>
                             <td className={cn(claseTd, 'text-xs')}>
-                                {nombreEmpresa(f.empresaId) ?? (
+                                {f.lugar ?? nombreEmpresa(f.empresaId) ?? (
                                     <span className="text-muted-foreground">{f.operacion ? 'Sin asignar' : 'No indica'}</span>
                                 )}
+                                {f.lugar && f.lineasNombres.length > 0 && (
+                                    <p className="text-muted-foreground mt-0.5 line-clamp-2" title={f.lineasNombres.join(', ')}>
+                                        {f.lineasNombres.join(', ')}
+                                    </p>
+                                )}
+                                {/* Su empresa, pero sin un lugar o una línea que se pueda asignar: el aviso dice por qué */}
+                                {!f.lugar && nombreEmpresa(f.empresaId) && <p className="text-muted-foreground mt-0.5">No se asigna</p>}
                             </td>
                             <td className={cn(claseTd, 'text-xs')}>
                                 <span

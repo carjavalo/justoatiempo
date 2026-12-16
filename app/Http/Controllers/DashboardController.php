@@ -4,8 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\TipoAccion;
 use App\Models\AccionDesempeno;
-use App\Models\Carga;
-use App\Models\InformeDiario;
+use App\Models\Asignacion;
 use App\Models\LineaServicio;
 use App\Models\Orden;
 use App\Models\Parametro;
@@ -13,6 +12,8 @@ use App\Models\Sede;
 use App\Models\User;
 use App\Services\ConsolidadorInforme;
 use App\Support\DiaLogistica;
+use App\Support\OperacionLinea;
+use App\Support\OperacionLogistica;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -35,30 +36,21 @@ class DashboardController extends Controller
     public function mostrar(Request $request, LineaServicio $linea): Response
     {
         $user = $request->user();
-        // Con alcance "solo lo suyo" (p. ej. el auxiliar) el tablero muestra únicamente su desempeño
-        $esAuxiliar = $user->soloLoSuyo();
+        // Con alcance "solo lo suyo" (p. ej. el auxiliar, o quien en esta línea solo trabaja) el tablero muestra
+        // únicamente su desempeño
+        $esAuxiliar = OperacionLinea::soloLoSuyoEn($user, $linea);
         $auxiliarId = $esAuxiliar ? $user->id : null;
 
         // Alcance: las sedes de las empresas que reciben la línea. Quien solo ve sus asignaciones queda limitado a
         // sus empresas (y a sus sedes y sucursales, si las fijan); el auxiliar ve sus propias órdenes en sus empresas.
-        $alcance = $esAuxiliar ? $user->alcanceEn($linea)->soloEmpresas() : $user->alcanceEn($linea);
-        // Las sedes o empresas desactivadas conservan su historial en el tablero; el selector ofrece solo las activas
-        $sedesAlcance = $alcance->filtrarSedes(Sede::query()
-            ->whereHas('empresa', fn ($q) => $q->whereHas('lineas', fn ($l) => $l->whereKey($linea->id))))
-            ->with('empresa:id,nombre,activo')
-            ->orderBy('nombre')
-            ->get(['id', 'empresa_id', 'nombre', 'color', 'activo']);
-        $idsAlcance = $sedesAlcance->pluck('id')->all();
-        $opcionesSede = $sedesAlcance->filter(fn (Sede $s) => $s->activo && $s->empresa?->activo)->values();
-
+        // Las sedes o empresas desactivadas conservan su historial en el tablero; el selector ofrece solo las activas.
         // La sede pedida debe estar dentro del alcance; con una sola sede, es esa
-        $pedida = count($idsAlcance) === 1 && ! $alcance->todo ? $idsAlcance[0] : ($request->integer('sede') ?: null);
-        $sedeId = in_array($pedida, $idsAlcance, true) ? $pedida : null;
-        $sedesVista = $sedeId ? $sedesAlcance->where('id', $sedeId)->values() : $sedesAlcance;
-        // Dentro de cada sede, solo las sucursales que fijan sus asignaciones
-        $ubicacion = fn (Builder $q) => $alcance->filtrarUbicacion($q, $sedesVista);
+        $op = OperacionLogistica::para($user, $request->integer('sede') ?: null, $esAuxiliar);
+        $alcance = $op->alcance;
+        $sedeId = $op->sedeId;
 
-        $enAlcance = fn (Builder $q) => $ubicacion($q)
+        // Dentro de cada sede, solo las sucursales que fijan sus asignaciones
+        $enAlcance = fn (Builder $q) => $op->ubicacion($q)
             ->when($auxiliarId !== null, fn (Builder $q) => $q->where('auxiliar_id', $auxiliarId));
 
         // El periodo termina en la última jornada con datos del alcance (la carga es a día vencido), salvo que se elijan
@@ -77,8 +69,9 @@ class DashboardController extends Controller
         }
 
         $base = fn (Carbon $d, Carbon $h) => $enAlcance(Orden::query()->whereBetween('fecha_operacion', [$d->toDateString(), $h->toDateString()]));
-        // Con alcance limitado, las acciones de desempeño se limitan a lo ocurrido dentro de ese alcance
-        $limitarAcciones = ! $alcance->todo && $auxiliarId === null;
+        // Las acciones de desempeño, las de los lugares que ve (y de la sede elegida): no las que otra empresa le
+        // registró a quien trabaja en las dos
+        $accionesVisibles = fn (Builder $q) => $q->visiblesPara($user, $alcance, $sedeId);
 
         $dias = (int) $desde->diffInDays($hasta) + 1;
         // La tendencia de un rango largo va por semana o por mes: cientos de jornadas no se alcanzan a leer
@@ -92,7 +85,7 @@ class DashboardController extends Controller
         return Inertia::render('lineas/logistica', [
             'linea' => ['slug' => $linea->slug, 'nombre' => $linea->nombre, 'icono' => $linea->icono],
             // Dónde está asignado en esta línea: "Ditransa · TuGo · Cali Sur" o "Ditransa y Sodimac"
-            'alcanceFijo' => $alcance->todo ? null : $this->alcanceFijo($user, $linea),
+            'alcanceFijo' => $alcance->todo ? null : $this->alcanceFijo($user, $linea, $esAuxiliar),
             'filtros' => [
                 'desde' => $desde->toDateString(),
                 'hasta' => $hasta->toDateString(),
@@ -100,12 +93,12 @@ class DashboardController extends Controller
                 'sede' => $sedeId,
             ],
             'vista' => $esAuxiliar ? 'auxiliar' : 'gerencial',
-            'sedes' => $opcionesSede->map(fn (Sede $s) => ['id' => $s->id, 'nombre' => $s->nombre, 'color' => $s->color, 'empresa' => $s->empresa?->nombre]),
+            'sedes' => $op->opcionesSede()->map(fn (Sede $s) => ['id' => $s->id, 'nombre' => $s->nombre, 'color' => $s->color, 'empresa' => $s->empresa?->nombre]),
             'ultimaOperacion' => $ultimaOperacion,
             // Desde qué año ofrecer el calendario: la primera jornada con datos del alcance
             'primeraOperacion' => $enAlcance(Orden::query())->min('fecha_operacion'),
             'meta' => (float) ($sedeId
-                ? Sede::find($sedeId)?->meta_efectividad
+                ? $op->sedesVista->first()?->meta_efectividad
                 : Parametro::valor('meta_efectividad_global', 95)),
             'kpis' => $kpis,
             'kpisPrevios' => $kpisPrevios,
@@ -113,11 +106,11 @@ class DashboardController extends Controller
             'agrupacion' => $agrupacion,
             'motivos' => $this->motivos($base($desde, $hasta)),
             'porSede' => $esAuxiliar ? [] : $this->porSede($base($desde, $hasta)),
-            'ranking' => $this->ranking($base($desde, $hasta), $desde, $hasta, $limitarAcciones ? $this->informesDe($ubicacion) : null),
+            'ranking' => $this->ranking($base($desde, $hasta), $desde, $hasta, $accionesVisibles),
             'protocolo' => $this->protocolo($base($desde, $hasta)),
             // Arriba, el día de la línea (el mismo de su tarjeta en el inicio): no depende del periodo ni de la sede
             'dia' => (new DiaLogistica($user))->todo(),
-            'acciones' => $this->accionesRecientes($auxiliarId, $ubicacion, $limitarAcciones),
+            'acciones' => $this->accionesRecientes($auxiliarId, $accionesVisibles),
         ]);
     }
 
@@ -224,12 +217,20 @@ class DashboardController extends Controller
             ->all();
     }
 
-    /** Dónde está asignado en la línea: un lugar ("Ditransa · TuGo · Cali Sur") o sus empresas ("Ditransa y Sodimac"). */
-    private function alcanceFijo(User $user, LineaServicio $linea): ?string
+    /**
+     * Dónde está asignado en la línea: un lugar ("Ditransa · TuGo · Cali Sur") o sus empresas ("Ditransa y Sodimac").
+     * Solo los lugares que definen lo que ve el tablero (los de User::alcanceEn): donde gestiona, no donde solo trabaja;
+     * a quien ve solo lo suyo, donde trabaja (allí está su desempeño).
+     */
+    private function alcanceFijo(User $user, LineaServicio $linea, bool $soloLoSuyo): ?string
     {
-        $asignaciones = $user->vigentes()->filter(fn ($a) => $a->lineas->contains('id', $linea->id));
+        $cuentan = $user->vigentes()->filter(fn (Asignacion $a) => $soloLoSuyo || $a->gestionaAqui());
+        $asignaciones = $cuentan->filter(fn (Asignacion $a) => $a->lineas->contains('id', $linea->id));
         if ($asignaciones->isEmpty()) {
-            $asignaciones = $user->vigentes();
+            $asignaciones = $cuentan;
+        }
+        if ($asignaciones->isEmpty()) {
+            return null;
         }
         if ($asignaciones->count() === 1) {
             return $asignaciones->first()->lugar();
@@ -259,14 +260,8 @@ class DashboardController extends Controller
             ->all();
     }
 
-    /** Informes diarios dentro del alcance (sus sedes y sucursales): el alcance de las acciones de desempeño. */
-    private function informesDe(Closure $ubicacion): Builder
-    {
-        return $ubicacion(InformeDiario::query())->select('id');
-    }
-
-    /** @param  Builder|null  $informes  con alcance fijo, solo cuentan las acciones de esos informes */
-    private function ranking(Builder $q, Carbon $desde, Carbon $hasta, ?Builder $informes = null): array
+    /** @param  Closure(Builder): Builder  $visibles  limita las acciones de desempeño a las que ve quien mira */
+    private function ranking(Builder $q, Carbon $desde, Carbon $hasta, Closure $visibles): array
     {
         $filas = $q->clone()
             ->join('users as e', 'e.id', '=', 'ordenes.auxiliar_id')
@@ -284,12 +279,11 @@ class DashboardController extends Controller
             ->get();
 
         // toBase(): sin el cast a enum, "tipo" llega como texto y sirve de clave
-        $acciones = AccionDesempeno::query()
+        $acciones = $visibles(AccionDesempeno::query())
             ->toBase()
             ->where('linea_servicio_id', LineaServicio::logistica()->id)
             ->whereBetween('fecha', [$desde->toDateString(), $hasta->copy()->addDay()->toDateString()])
             ->whereIn('user_id', $filas->pluck('id'))
-            ->when($informes, fn ($q) => $q->whereIn('informe_id', $informes))
             ->selectRaw('user_id, tipo, COUNT(*) as total')
             ->groupBy('user_id', 'tipo')
             ->get()
@@ -349,23 +343,13 @@ class DashboardController extends Controller
         ];
     }
 
-    /**
-     * @param  list<int>  $sedes
-     * @param  bool  $limitar  con alcance fijo, las acciones generales (sin informe) solo de quienes operan en él
-     */
-    private function accionesRecientes(?int $auxiliarId, Closure $ubicacion, bool $limitar): array
+    /** @param  Closure(Builder): Builder  $visibles  limita las acciones a las que ve quien mira (las de sus lugares) */
+    private function accionesRecientes(?int $auxiliarId, Closure $visibles): array
     {
-        return AccionDesempeno::query()
+        return $visibles(AccionDesempeno::query())
             ->with('persona:id,name')
             ->where('linea_servicio_id', LineaServicio::logistica()->id)
             ->when($auxiliarId !== null, fn ($q) => $q->where('user_id', $auxiliarId))
-            // Acciones ligadas a un informe fuera del alcance no se muestran
-            ->where(fn ($q) => $q
-                ->whereIn('informe_id', $this->informesDe($ubicacion))
-                ->orWhere(fn ($g) => $g->whereNull('informe_id')->when($limitar, fn ($w) => $w->whereIn(
-                    'user_id',
-                    $ubicacion(Orden::query())->whereNotNull('auxiliar_id')->select('auxiliar_id'),
-                ))))
             ->latest('fecha')
             ->latest('id')
             ->limit(6)

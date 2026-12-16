@@ -81,14 +81,16 @@ class PanelController extends Controller
         $logistica = $linea->esLogistica();
         // Las demás: el mismo día que muestra el tablero de la línea, arriba
         $dia = $logistica ? null : new DiaLinea($user, $op);
+        // Quien en esta línea solo trabaja cuenta las empresas donde trabaja (como en el tablero de la línea)
+        $alcance = OperacionLinea::soloLoSuyoEn($user, $linea) ? OperacionLinea::alcanceDeLoSuyo($user, $linea) : $op->alcance;
 
         return [
             'slug' => $linea->slug,
             'nombre' => $linea->nombre,
             'icono' => $linea->icono,
             'logistica' => $logistica,
-            'empresas' => $linea->empresas()->where('activo', true)->when(! $op->alcance->todo, fn ($q) => $q->whereIn('empresas.id', $op->alcance->empresas()))->count(),
-            'personas' => $op->alcance->filtrarAsignaciones(Asignacion::vigentes()->whereHas('lineas', fn ($q) => $q->whereKey($linea->id)))
+            'empresas' => $linea->empresas()->where('activo', true)->when(! $alcance->todo, fn ($q) => $q->whereIn('empresas.id', $alcance->empresas()))->count(),
+            'personas' => $alcance->filtrarAsignaciones(Asignacion::vigentes()->whereHas('lineas', fn ($q) => $q->whereKey($linea->id)))
                 ->whereHas('usuario', fn ($q) => $q->where('activo', true))
                 ->distinct()->count('user_id'),
             // El mismo día que muestra el tablero de la línea, arriba

@@ -48,9 +48,13 @@ class ExportadorInformeLinea
         $this->titulo($hoja, 'INFORME DIARIO · '.mb_strtoupper($op->linea->nombre), 'Personal programado y su asistencia '.$this->periodo($desde, $hasta), count($encabezados));
         $this->encabezados($hoja, $encabezados, 4);
 
+        // Su cargo en cada lugar (el de su asignación allí), como en la pantalla del informe; no el general
+        $cargos = OperacionLinea::cargos($op->linea, $lugares->flatMap(fn ($l) => $l['personas']->pluck('user_id')));
+
         $fila = 5;
         foreach ($lugares as $l) {
             $porPersona = $l['novedades']->groupBy('user_id');
+            $p = $l['programacion'];
             foreach ($l['personas'] as $a) {
                 /** @var ProgramacionAsignacion $a */
                 $hoja->fromArray([
@@ -58,7 +62,7 @@ class ExportadorInformeLinea
                     $l['lugar'],
                     $a->persona?->name ?? 'Persona eliminada',
                     $a->persona?->cedula,
-                    $a->persona?->cargo,
+                    $p ? $cargos($a->persona?->id, $p->empresa_id, $p->sede_id, $p->sucursal_id) : $cargos($a->persona?->id),
                     trim(substr((string) $a->hora_entrada, 0, 5).($a->hora_salida ? ' a '.substr($a->hora_salida, 0, 5) : '')),
                     $a->asistencia?->label() ?? 'Sin registrar',
                     $a->hora_llegada ? substr($a->hora_llegada, 0, 5) : '',

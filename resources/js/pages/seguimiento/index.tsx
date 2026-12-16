@@ -1,19 +1,19 @@
-import { ConfirmarEliminar } from '@/components/admin/acciones';
+import { BotonFila, ConfirmarEliminar, enfocarPrimero, recordarRetorno } from '@/components/admin/acciones';
 import { CampoBusqueda, POCOS_PARA_FILTRAR } from '@/components/admin/filtros';
-import { claseTd, claseTh, DatosBloque, SinResultados, Tabla } from '@/components/admin/piezas';
+import { claseFocoLista, claseTd, claseTh, DatosBloque, propsLista, SinResultados, Tabla } from '@/components/admin/piezas';
 import { AvisoBorrador } from '@/components/aviso-borrador';
 import { BotonEnviar } from '@/components/boton-enviar';
 import { EstadoBadge as EstadoNivel, Segmentado } from '@/components/dashboard/piezas';
-import { Felicitacion, MessageCircle, MoreHorizontal, Pencil, ShieldAlert, Trash2 } from '@/components/iconos';
+import { Felicitacion, MessageCircle, Pencil, ShieldAlert, Trash2 } from '@/components/iconos';
 import InputError from '@/components/input-error';
 import { LINEA_LOGISTICA, MarcoLinea } from '@/components/linea/marco-linea';
-import { Selector } from '@/components/selector';
+import { type OpcionSelector, Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useBorradorAlAbrir } from '@/hooks/use-borrador';
 import { usePuede } from '@/hooks/use-puede';
-import { fmt, semaforo } from '@/lib/formato';
+import { fmt, opcionesSede, semaforo } from '@/lib/formato';
+import { propsCampo } from '@/lib/formularios';
 import { cn } from '@/lib/utils';
 import { router, useForm } from '@inertiajs/react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
@@ -33,8 +33,10 @@ interface AccionHistorial {
 interface Persona {
     id: number;
     nombre: string;
-    cedula: string | null;
+    /** Su cargo donde operó (el de su asignación allí, si fue en una sola sede). */
     cargo: string | null;
+    /** Lo que acompaña su nombre en la lista: "Conductor · C.C. 1001". */
+    detalle: string;
     activo: boolean;
     jornadas: number;
     asignadas: number;
@@ -51,7 +53,7 @@ interface Persona {
 interface Props {
     filtros: { q: string; sede: string; periodo: string };
     periodo: { desde: string; hasta: string; dias: number };
-    sedes: { id: number; nombre: string }[];
+    sedes: { id: number; nombre: string; empresa?: string }[];
     personas: Persona[];
     tiposAccion: { valor: string; texto: string }[];
 }
@@ -77,6 +79,8 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
     const puede = usePuede();
     const [q, setQ] = useState(filtros.q);
     const [elegida, setElegida] = useState<Persona | null>(null);
+    // El panel se abre por código: al cerrarlo, el foco vuelve al botón de la persona (no al principio de la página)
+    const origen = useRef<HTMLElement | null>(null);
     const espera = useRef<number>(undefined);
 
     const filtrar = (cambios: Partial<Props['filtros']>) => {
@@ -94,13 +98,15 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
     // Con pocas personas caben todas a la vista: la búsqueda aparece cuando hay muchas (o si ya hay una puesta)
     const conBusqueda = personas.length > POCOS_PARA_FILTRAR || filtros.q !== '';
     const registra = puede('seguimiento.registrar');
+    // Las mismas opciones para el filtro y para elegir dónde va la acción (con la empresa, si se ven varias)
+    const opcionesSedes: OpcionSelector[] = opcionesSede(sedes);
 
     // Lo de cada persona: lo mismo en la tabla (desde 1024 px) y en los bloques (debajo). Solo lo que distingue:
     // las evidencias y el protocolo cuando hay algo que decir, y las acciones cuando las hubo
     const personaDe = (p: Persona) => (
         <div className="min-w-0">
             <p className="text-foreground font-semibold break-words">{p.nombre}</p>
-            {p.cedula && <p className="text-muted-foreground text-xs tabular-nums">C.C. {p.cedula}</p>}
+            {p.detalle && <p className="text-muted-foreground text-xs tabular-nums">{p.detalle}</p>}
         </div>
     );
     const entregasDe = (p: Persona) => (
@@ -152,7 +158,14 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
         );
     };
     const abrirDe = (p: Persona) => (
-        <Button variant="outline" className="h-9 rounded-lg text-xs font-semibold" onClick={() => setElegida(p)}>
+        <Button
+            variant="outline"
+            className="h-9 rounded-lg text-xs font-semibold"
+            onClick={(e) => {
+                origen.current = e.currentTarget;
+                setElegida(p);
+            }}
+        >
             {registra ? 'Registrar acción' : 'Ver historial'}
             <span className="sr-only">{registra ? ` para ${p.nombre}` : ` de ${p.nombre}`}</span>
         </Button>
@@ -186,7 +199,7 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
                                 valor={filtros.sede}
                                 onCambio={(v) => filtrar({ sede: v })}
                                 className="bg-card h-9 text-xs font-semibold"
-                                opciones={[{ valor: '', texto: 'Todas las sedes' }, ...sedes.map((s) => ({ valor: String(s.id), texto: s.nombre }))]}
+                                opciones={[{ valor: '', texto: 'Todas las sedes' }, ...opcionesSedes]}
                             />
                         </div>
                     )}
@@ -281,30 +294,66 @@ export default function Seguimiento({ filtros, periodo, sedes, personas, tiposAc
             )}
 
             <Sheet open={abierta !== null} onOpenChange={(v) => !v && setElegida(null)}>
-                <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-lg">
-                    {abierta && <DetallePersona key={abierta.id} persona={abierta} tiposAccion={tiposAccion} />}
+                <SheetContent
+                    side="right"
+                    className="flex w-full flex-col gap-0 p-0 sm:max-w-lg"
+                    onCloseAutoFocus={(e) => {
+                        e.preventDefault();
+                        enfocarPrimero(origen.current);
+                    }}
+                >
+                    {abierta && (
+                        <DetallePersona
+                            key={abierta.id}
+                            persona={abierta}
+                            tiposAccion={tiposAccion}
+                            sede={filtros.sede}
+                            opcionesSede={opcionesSedes}
+                        />
+                    )}
                 </SheetContent>
             </Sheet>
         </MarcoLinea>
     );
 }
 
-function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccion: Props['tiposAccion'] }) {
+interface PropsDetalle {
+    persona: Persona;
+    tiposAccion: Props['tiposAccion'];
+    /** La sede que se está viendo ('' si todas): la acción se registra en ella. */
+    sede: string;
+    /** Las sedes para elegir dónde va la acción (con su empresa si se ven varias). */
+    opcionesSede: OpcionSelector[];
+}
+
+function DetallePersona({ persona, tiposAccion, sede, opcionesSede }: PropsDetalle) {
     const puede = usePuede();
-    const vacia = { user_id: persona.id, informe_id: null as number | null, tipo: '', descripcion: '' };
+    const vacia = { user_id: persona.id, informe_id: null as number | null, tipo: '', descripcion: '', sede };
     const form = useForm(vacia);
-    // Lo escrito sin guardar se recuerda por persona: la acción nueva y cada corrección, por separado
-    const borrador = useBorradorAlAbrir(`seguimiento-${persona.id}`, null, form);
-    // La acción que se está corrigiendo: el mismo formulario se llena con ella
+    // Lo escrito sin guardar se recuerda por persona: la acción nueva y cada corrección, por separado (la sede no: es
+    // la que se está viendo)
+    const borrador = useBorradorAlAbrir(`seguimiento-${persona.id}`, null, form, ['sede']);
+    // Si quien registra ve varias empresas, no eligió sede y la persona trabaja en más de una, el servidor no adivina
+    // dónde va la acción: pide la sede, y aquí aparece el campo para elegirla, con el foco en él
+    const campoSede = useRef<HTMLButtonElement>(null);
+    const conSede = Boolean(form.errors.sede) || form.data.sede !== sede;
+    useEffect(() => {
+        if (form.errors.sede) campoSede.current?.focus();
+    }, [form.errors]);
+    // La acción que se está editando: el mismo formulario se llena con ella
     const [corrigiendo, setCorrigiendo] = useState<AccionHistorial | null>(null);
     const [quitando, setQuitando] = useState<AccionHistorial | null>(null);
     const historial = useRef<HTMLHeadingElement>(null);
+    // El botón Eliminar de la acción: al cancelar, el foco vuelve ahí. Si se eliminó, pasa a la acción siguiente (o a
+    // la anterior) y, si era la única, al título del historial: nunca fuera del panel
+    const botonEliminar = useRef<HTMLElement | null>(null);
+    const focoTrasEliminar = useRef<HTMLElement | null>(null);
 
     const corregir = (a: AccionHistorial) => {
         setCorrigiendo(a);
         form.clearErrors();
         borrador.abrir(a.id, { ...vacia, tipo: a.tipo, descripcion: a.descripcion ?? '' });
-        // El menú se cierra y el foco va a la opción marcada del formulario, que ahora muestra la acción
+        // El foco va a la opción marcada del formulario, que ahora muestra la acción
         window.setTimeout(() => document.querySelector<HTMLInputElement>('input[name="tipo"]:checked')?.focus(), 0);
     };
     // De vuelta a la acción nueva, con lo que se estaba escribiendo en ella (si había algo)
@@ -320,6 +369,8 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
     const cancelar = () => {
         borrador.descartar();
         aLaNueva();
+        // El botón se va con la corrección: el foco sigue en el formulario, ahora el de la acción nueva
+        window.setTimeout(() => document.getElementById('detalle-accion')?.focus(), 0);
     };
 
     const enviar = (e: FormEvent) => {
@@ -335,6 +386,7 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
             <SheetHeader className="border-b px-6 pt-6 pb-5 text-left">
                 <SheetTitle className="pr-8 text-xl font-extrabold tracking-tight">{persona.nombre}</SheetTitle>
                 <SheetDescription>
+                    {persona.cargo && `${persona.cargo} · `}
                     {fmt.numero(persona.realizadas)} de {fmt.numero(persona.asignadas)} entregas ({fmt.pct(persona.cumplimiento)}) en{' '}
                     {plural(persona.jornadas, 'jornada', 'jornadas')}
                     {persona.sinEvidencia > 0 && ` · ${plural(persona.sinEvidencia, 'orden sin evidencias', 'órdenes sin evidencias')}`}.
@@ -350,7 +402,7 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                     >
                         <fieldset className="grid gap-2" aria-describedby={form.errors.tipo ? 'tipo-error' : undefined}>
                             <legend className="mb-1 text-sm font-semibold">
-                                {corrigiendo ? `Corregir la acción del ${fmt.fechaMedia(corrigiendo.fecha)}` : 'Registrar una acción'}
+                                {corrigiendo ? `Editar la acción del ${fmt.fechaMedia(corrigiendo.fecha)}` : 'Registrar una acción'}
                             </legend>
                             {borrador.recuperado && <AvisoBorrador onDescartar={borrador.descartar} className="mb-1 rounded-lg px-3 py-2" />}
                             <div className="grid gap-1.5 sm:grid-cols-2">
@@ -381,6 +433,25 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                             </div>
                             <InputError id="tipo-error" message={form.errors.tipo} />
                         </fieldset>
+                        {conSede && !corrigiendo && (
+                            <div className="grid gap-1.5">
+                                <label htmlFor="sede-accion" className="text-sm font-medium">
+                                    Sede
+                                </label>
+                                <Selector
+                                    ref={campoSede}
+                                    {...propsCampo('sede-accion', form.errors.sede)}
+                                    valor={form.data.sede}
+                                    onCambio={(v) => {
+                                        form.setData('sede', v);
+                                        form.clearErrors('sede');
+                                    }}
+                                    placeholder="Elige la sede"
+                                    opciones={opcionesSede}
+                                />
+                                <InputError id="sede-accion-error" message={form.errors.sede} />
+                            </div>
+                        )}
                         <div className="grid gap-1.5">
                             <label htmlFor="detalle-accion" className="text-sm font-medium">
                                 Detalle
@@ -397,7 +468,11 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                             <InputError id="detalle-accion-error" message={form.errors.descripcion} />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                            <BotonEnviar procesando={form.processing} textoProcesando="Guardando…" className="h-10 w-fit rounded-lg px-4 font-semibold">
+                            <BotonEnviar
+                                procesando={form.processing}
+                                textoProcesando="Guardando…"
+                                className="h-10 w-fit rounded-lg px-4 font-semibold"
+                            >
                                 {corrigiendo ? 'Guardar cambios' : 'Registrar acción'}
                             </BotonEnviar>
                             {corrigiendo && (
@@ -410,22 +485,34 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                 )}
 
                 <section aria-labelledby="titulo-historial" className="px-6 py-6">
-                    {/* Recibe el foco al eliminar una acción: la lista cambia y el foco no se pierde */}
-                    <h3 id="titulo-historial" ref={historial} tabIndex={-1} className="text-sm font-semibold outline-hidden">
+                    {/* Recibe el foco al eliminar la única acción: la lista se va y el foco no se pierde */}
+                    <h3
+                        id="titulo-historial"
+                        ref={historial}
+                        tabIndex={-1}
+                        className="focus-visible:ring-ring w-fit rounded-sm text-sm font-semibold outline-hidden focus-visible:ring-2"
+                    >
                         Acciones del periodo
                     </h3>
                     {persona.acciones.length === 0 ? (
                         <p className="text-muted-foreground mt-3 text-sm">Aún no tiene acciones en este periodo.</p>
                     ) : (
-                        <ol role="list" className="mt-3 grid gap-3">
+                        <ol role="list" {...propsLista} className={cn('mt-3 grid gap-3 rounded-lg', claseFocoLista)}>
                             {persona.acciones.map((a) => {
                                 const Icono = TIPOS[a.tipo]?.icono ?? MessageCircle;
+                                const deCual = `${a.tipoLabel.toLowerCase()} del ${fmt.fechaMedia(a.fecha)}`;
                                 return (
-                                    <li key={a.id} className={cn('flex gap-3', corrigiendo?.id === a.id && 'opacity-60')}>
+                                    // Editar y Eliminar a la vista, a la derecha; si no caben junto al texto (con el dedo
+                                    // llevan su palabra), bajan a su propia línea
+                                    <li
+                                        key={a.id}
+                                        data-fila=""
+                                        className={cn('flex flex-wrap gap-x-3 gap-y-2', corrigiendo?.id === a.id && 'opacity-60')}
+                                    >
                                         <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', TIPOS[a.tipo]?.clase)}>
                                             <Icono className="size-4" aria-hidden="true" />
                                         </span>
-                                        <div className="min-w-0 flex-1 text-sm">
+                                        <div className="min-w-0 flex-1 basis-48 text-sm">
                                             <p className="font-semibold">{a.tipoLabel}</p>
                                             {a.descripcion && <p className="break-words">{a.descripcion}</p>}
                                             <p className="text-muted-foreground text-xs">
@@ -435,33 +522,20 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
                                             </p>
                                         </div>
                                         {a.editable && puede('seguimiento.registrar') && (
-                                            <DropdownMenu modal={false}>
-                                                <DropdownMenuTrigger asChild>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="text-muted-foreground hover:text-foreground -mt-1 size-9 shrink-0 rounded-lg"
-                                                    >
-                                                        <MoreHorizontal className="size-5" aria-hidden="true" />
-                                                        <span className="sr-only">
-                                                            Más acciones para {a.tipoLabel} del {fmt.fechaMedia(a.fecha)}
-                                                        </span>
-                                                    </Button>
-                                                </DropdownMenuTrigger>
-                                                <DropdownMenuContent align="end" className="min-w-40">
-                                                    <DropdownMenuItem onSelect={() => corregir(a)} className="gap-2">
-                                                        <Pencil className="size-4" aria-hidden="true" />
-                                                        Corregir
-                                                    </DropdownMenuItem>
-                                                    <DropdownMenuItem
-                                                        onSelect={() => setQuitando(a)}
-                                                        className="text-critical focus:text-critical gap-2"
-                                                    >
-                                                        <Trash2 className="size-4" aria-hidden="true" />
-                                                        Eliminar
-                                                    </DropdownMenuItem>
-                                                </DropdownMenuContent>
-                                            </DropdownMenu>
+                                            <div className="-mt-1 ml-auto flex shrink-0 items-start gap-1">
+                                                <BotonFila texto="Editar" de={deCual} icono={Pencil} onClick={() => corregir(a)} />
+                                                <BotonFila
+                                                    texto="Eliminar"
+                                                    de={deCual}
+                                                    icono={Trash2}
+                                                    peligro
+                                                    onClick={(e) => {
+                                                        botonEliminar.current = e.currentTarget;
+                                                        focoTrasEliminar.current = recordarRetorno(e.currentTarget).vecina ?? historial.current;
+                                                        setQuitando(a);
+                                                    }}
+                                                />
+                                            </div>
                                         )}
                                     </li>
                                 );
@@ -473,11 +547,12 @@ function DetallePersona({ persona, tiposAccion }: { persona: Persona; tiposAccio
             {quitando && (
                 <ConfirmarEliminar
                     abierto
-                    nombre={`esta acción (${quitando.tipoLabel} del ${fmt.fechaMedia(quitando.fecha)})`}
+                    titulo={`¿Eliminar la acción «${quitando.tipoLabel}» del ${fmt.fechaMedia(quitando.fecha)}?`}
                     url={route('seguimiento.eliminar', quitando.id)}
-                    consecuencia="Deja de contar en el seguimiento de la persona. No se borra: queda en el historial, con quién y cuándo se eliminó."
+                    consecuencia={`Deja de contar en el seguimiento de ${persona.nombre}. No se borra: queda en el historial, con quién y cuándo se eliminó.`}
                     onCerrar={() => setQuitando(null)}
-                    focoAlCerrar={historial}
+                    origen={botonEliminar}
+                    focoAlCerrar={focoTrasEliminar}
                 />
             )}
         </>

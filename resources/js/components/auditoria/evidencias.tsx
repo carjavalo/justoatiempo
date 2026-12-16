@@ -1,17 +1,24 @@
+import { BotonFila, clasePrincipalFila, ConfirmarEliminar } from '@/components/admin/acciones';
+import { claseFocoLista, propsLista } from '@/components/admin/piezas';
+import { AlertTriangle, ChevronLeft, ChevronRight, Download, Expand, FileText, ImagePlus, LoaderCircle, Sparkles, Trash2 } from '@/components/iconos';
+import { SegunPuntero } from '@/components/segun-puntero';
+import { Selector } from '@/components/selector';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { usePuede } from '@/hooks/use-puede';
 import { TIPOS_FOTO, type TipoEvidencia } from '@/lib/protocolo';
 import { subirEnTandas } from '@/lib/subida';
 import { cn } from '@/lib/utils';
 import { router } from '@inertiajs/react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Download, Expand, FileText, ImagePlus, LoaderCircle, Sparkles, Trash2 } from '@/components/iconos';
 import { useId, useRef, useState } from 'react';
 import { type EvidenciaOrden } from './tipos';
-import { SegunPuntero } from '@/components/segun-puntero';
-import { Selector } from '@/components/selector';
 
-const tamano = (bytes: number | null) => (bytes === null ? '' : bytes > 1048576 ? `${(bytes / 1048576).toLocaleString('es-CO', { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+const tamano = (bytes: number | null) =>
+    bytes === null
+        ? ''
+        : bytes > 1048576
+          ? `${(bytes / 1048576).toLocaleString('es-CO', { maximumFractionDigits: 1 })} MB`
+          : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 const textoTipo = (t: TipoEvidencia) => TIPOS_FOTO.find((x) => x.valor === t)?.texto ?? 'Prueba de entrega (PDF)';
 
 const ACEPTA = 'application/pdf,image/jpeg,image/png,image/webp';
@@ -43,7 +50,16 @@ function AgregarEvidencias({ ordenId, deshabilitado }: { ordenId: number; deshab
 
     return (
         <div>
-            <input ref={input} id={id} type="file" multiple accept={ACEPTA} className="peer sr-only" disabled={deshabilitado || subiendo} onChange={(e) => subir(e.target.files)} />
+            <input
+                ref={input}
+                id={id}
+                type="file"
+                multiple
+                accept={ACEPTA}
+                className="peer sr-only"
+                disabled={deshabilitado || subiendo}
+                onChange={(e) => subir(e.target.files)}
+            />
             <label
                 htmlFor={id}
                 onDragOver={(e) => e.preventDefault()}
@@ -52,11 +68,15 @@ function AgregarEvidencias({ ordenId, deshabilitado }: { ordenId: number; deshab
                     if (!deshabilitado) subir(e.dataTransfer.files);
                 }}
                 className={cn(
-                    'hover:border-primary/50 hover:bg-secondary/40 flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-4 text-center text-xs transition-colors peer-focus-visible:border-ring peer-focus-visible:border-solid peer-focus-visible:ring-[3px] peer-focus-visible:ring-ring/25',
+                    'hover:border-primary/50 hover:bg-secondary/40 peer-focus-visible:border-ring peer-focus-visible:ring-ring/25 flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-4 text-center text-xs transition-colors peer-focus-visible:border-solid peer-focus-visible:ring-[3px]',
                     (deshabilitado || subiendo) && 'pointer-events-none opacity-60',
                 )}
             >
-                {subiendo ? <LoaderCircle className="text-primary size-5 motion-safe:animate-spin" aria-hidden="true" /> : <ImagePlus className="text-primary size-5" aria-hidden="true" />}
+                {subiendo ? (
+                    <LoaderCircle className="text-primary size-5 motion-safe:animate-spin" aria-hidden="true" />
+                ) : (
+                    <ImagePlus className="text-primary size-5" aria-hidden="true" />
+                )}
                 <span className="font-semibold">{subiendo ? 'Subiendo…' : 'Agregar PDF o fotos'}</span>
                 <span className="text-muted-foreground">
                     <SegunPuntero mouse="Arrastra aquí o elige" dedo="Toca para elegir" /> · máx. 15 MB c/u
@@ -69,30 +89,31 @@ function AgregarEvidencias({ ordenId, deshabilitado }: { ordenId: number; deshab
     );
 }
 
-function EliminarEvidencia({ evidencia, deshabilitado }: { evidencia: EvidenciaOrden; deshabilitado: boolean }) {
+/**
+ * Eliminar una evidencia: el mismo botón y la misma confirmación que en el resto de la plataforma. No se borra: deja de
+ * verse en la orden y queda en el historial. `de` la nombra como la ve quien revisa ("la foto 3", el nombre del PDF).
+ */
+function EliminarEvidencia({ evidencia, de, deshabilitado }: { evidencia: EvidenciaOrden; de: string; deshabilitado: boolean }) {
+    const [eliminando, setEliminando] = useState(false);
+    const boton = useRef<HTMLButtonElement>(null);
+    const archivo = evidencia.nombre ? `«${evidencia.nombre}»` : 'El archivo';
+    // Lo que se sacó de un PDF (sus fotos, la firma del cliente) se va con él. Si no se pudo leer (sin conteo de fotos)
+    // no se sacó nada y no se avisa. Si se leyó, no llega qué se sacó (las fotos que trae no dicen si se sacaron, ni la
+    // firma cuenta entre ellas): se avisa en términos que siempre son ciertos
+    const conLoSacado = evidencia.esPdf && evidencia.imagenes !== null ? ' También deja de verse lo que se haya sacado de él (fotos, firma).' : '';
+
     return (
-        <Dialog>
-            <DialogTrigger asChild>
-                <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-critical size-8 rounded-lg" disabled={deshabilitado}>
-                    <Trash2 className="size-4" aria-hidden="true" />
-                    <span className="sr-only">Eliminar {evidencia.nombre}</span>
-                </Button>
-            </DialogTrigger>
-            <DialogContent>
-                <DialogTitle>¿Eliminar esta evidencia?</DialogTitle>
-                <DialogDescription>Se borra «{evidencia.nombre}» de la orden. Puedes volver a subirlo después.</DialogDescription>
-                <DialogFooter className="gap-2">
-                    <DialogClose asChild>
-                        <Button variant="outline" className="rounded-lg">
-                            Cancelar
-                        </Button>
-                    </DialogClose>
-                    <Button variant="destructive" className="rounded-lg" onClick={() => router.delete(`/evidencias/${evidencia.id}`, { preserveScroll: true })}>
-                        Sí, eliminar
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+        <>
+            <BotonFila ref={boton} texto="Eliminar" de={de} icono={Trash2} peligro disabled={deshabilitado} onClick={() => setEliminando(true)} />
+            <ConfirmarEliminar
+                abierto={eliminando}
+                titulo={`¿Eliminar ${de}?`}
+                url={`/evidencias/${evidencia.id}`}
+                consecuencia={`${archivo} deja de verse en la orden.${conLoSacado} No se borra: queda en el historial, con quién y cuándo se eliminó. Si fue un error, puedes volver a subirlo.`}
+                onCerrar={() => setEliminando(false)}
+                origen={boton}
+            />
+        </>
     );
 }
 
@@ -225,7 +246,11 @@ function Ampliacion({
                                 <DanoIa foto={foto} />
                             </div>
                         )}
-                        <img src={foto.url} alt={`${textoTipo(foto.tipo)}: ${foto.nombre ?? ''}`} className="bg-muted max-h-[65svh] w-full rounded-lg object-contain" />
+                        <img
+                            src={foto.url}
+                            alt={`${textoTipo(foto.tipo)}: ${foto.nombre ?? ''}`}
+                            className="bg-muted max-h-[65svh] w-full rounded-lg object-contain"
+                        />
                         {fotos.length > 1 && (
                             <div className="flex items-center justify-between">
                                 <Button variant="outline" className="rounded-lg" onClick={() => mover(-1)} aria-keyshortcuts="ArrowLeft">
@@ -245,19 +270,26 @@ function Ampliacion({
     );
 }
 
+/** Ver el PDF es lo principal de su fila: con la palabra siempre, a la altura de los BotonFila que lo acompañan. */
 function VisorPdf({ evidencia }: { evidencia: EvidenciaOrden }) {
     return (
         <Dialog>
             <DialogTrigger asChild>
-                <Button variant="outline" size="sm" className="h-8 rounded-lg">
-                    <Expand className="size-3.5" aria-hidden="true" />
+                <Button variant="outline" className={clasePrincipalFila}>
+                    <Expand className="size-4" aria-hidden="true" />
                     Ver PDF
+                    {evidencia.nombre && <span className="sr-only"> {evidencia.nombre}</span>}
                 </Button>
             </DialogTrigger>
             <DialogContent className="flex h-[90svh] max-w-5xl flex-col gap-3 p-4 sm:p-5">
                 <DialogTitle className="pr-8 text-base">Prueba de entrega</DialogTitle>
                 <DialogDescription className="truncate">{evidencia.nombre}</DialogDescription>
-                <object data={evidencia.url} type="application/pdf" className="bg-muted min-h-0 w-full flex-1 rounded-lg" aria-label={`PDF ${evidencia.nombre}`}>
+                <object
+                    data={evidencia.url}
+                    type="application/pdf"
+                    className="bg-muted min-h-0 w-full flex-1 rounded-lg"
+                    aria-label={`PDF ${evidencia.nombre}`}
+                >
                     <p className="p-4 text-sm">
                         Tu navegador no muestra PDF aquí.{' '}
                         <a href={`${evidencia.url}?descargar=1`} className="text-primary font-semibold underline">
@@ -290,61 +322,74 @@ export function Evidencias({ ordenId, evidencias, deshabilitado }: { ordenId: nu
             </h3>
             {puedeClasificar && sinClasificar > 0 && (
                 <p className="text-muted-foreground mt-1 text-xs text-pretty">
-                    {sinClasificar === 1 ? '1 foto sin clasificar' : `${sinClasificar} fotos sin clasificar`}: ábrelas y elige qué muestra cada una para que
-                    cuenten en la lista de chequeo.
+                    {sinClasificar === 1 ? '1 foto sin clasificar' : `${sinClasificar} fotos sin clasificar`}: ábrelas y elige qué muestra cada una
+                    para que cuenten en la lista de chequeo.
                 </p>
             )}
 
-            <div className="mt-3 grid gap-3">
-                {pdfs.map((p) => (
-                    <div key={p.id} className="bg-muted/40 flex flex-wrap items-center gap-3 rounded-xl border p-3">
-                        <span className="bg-critical-soft text-critical flex size-10 shrink-0 items-center justify-center rounded-lg">
-                            <FileText className="size-5" aria-hidden="true" />
-                        </span>
-                        {/* En pantallas angostas, los botones bajan a otra línea antes que partir el nombre letra a letra */}
-                        <div className="min-w-0 flex-1 basis-44">
-                            <p className="text-sm font-semibold break-all">{p.nombre}</p>
-                            <p className="text-muted-foreground text-xs">
-                                {p.imagenes !== null ? `${p.imagenes} ${p.imagenes === 1 ? 'foto' : 'fotos'} en el PDF` : 'No se pudieron contar las fotos'} · {tamano(p.tamano)}
-                            </p>
+            {/* Cada evidencia es una fila (data-fila): si se elimina, el foco pasa a la vecina en vez de perderse */}
+            <div role="group" aria-label="Evidencias de la orden" {...propsLista} className={cn('mt-3 grid gap-3 rounded-xl', claseFocoLista)}>
+                {pdfs.map((p) => {
+                    const dePdf = p.nombre ? `el PDF ${p.nombre}` : 'el PDF';
+                    return (
+                        <div key={p.id} data-fila="" className="bg-muted/40 flex flex-wrap items-center gap-3 rounded-xl border p-3">
+                            <span className="bg-critical-soft text-critical flex size-10 shrink-0 items-center justify-center rounded-lg">
+                                <FileText className="size-5" aria-hidden="true" />
+                            </span>
+                            {/* En pantallas angostas, los botones bajan a otra línea antes que partir el nombre letra a letra */}
+                            <div className="min-w-0 flex-1 basis-44">
+                                <p className="text-sm font-semibold break-all">{p.nombre}</p>
+                                <p className="text-muted-foreground text-xs">
+                                    {p.imagenes !== null
+                                        ? `${p.imagenes} ${p.imagenes === 1 ? 'foto' : 'fotos'} en el PDF`
+                                        : 'No se pudieron contar las fotos'}{' '}
+                                    · {tamano(p.tamano)}
+                                </p>
+                            </div>
+                            {/* Si no caben junto al nombre, bajan a otra línea; y entre ellos también, antes que salirse */}
+                            <div className="flex flex-wrap items-center gap-1">
+                                <VisorPdf evidencia={p} />
+                                {/* Descargar se puede aunque el informe esté cerrado: no cambia nada */}
+                                <BotonFila href={`${p.url}?descargar=1`} download texto="Descargar" de={dePdf} icono={Download} />
+                                {puedeEliminar && <EliminarEvidencia evidencia={p} de={dePdf} deshabilitado={deshabilitado} />}
+                            </div>
                         </div>
-                        <div className="flex items-center gap-1">
-                            <VisorPdf evidencia={p} />
-                            <Button asChild variant="ghost" size="icon" className="text-muted-foreground size-8 rounded-lg">
-                                <a href={`${p.url}?descargar=1`}>
-                                    <Download className="size-4" aria-hidden="true" />
-                                    <span className="sr-only">Descargar {p.nombre}</span>
-                                </a>
-                            </Button>
-                            {puedeEliminar && <EliminarEvidencia evidencia={p} deshabilitado={deshabilitado} />}
-                        </div>
-                    </div>
-                ))}
+                    );
+                })}
 
                 {fotos.length > 0 && (
                     <ul role="list" className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3">
                         {fotos.map((f, i) => (
-                            <li key={f.id} className="bg-card overflow-hidden rounded-xl border">
+                            <li key={f.id} data-fila="" className="bg-card overflow-hidden rounded-xl border">
                                 <button
                                     type="button"
                                     onClick={() => setAmpliada(f.id)}
                                     className="focus-visible:ring-ring group relative block aspect-[4/3] w-full focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
                                 >
-                                    <img src={f.url} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover:scale-[1.03]" />
+                                    <img
+                                        src={f.url}
+                                        alt=""
+                                        loading="lazy"
+                                        className="size-full object-cover transition-transform group-hover:scale-[1.03]"
+                                    />
                                     {/* El número con que la nombran la IA y la foto ampliada ("Foto 23") */}
-                                    <span aria-hidden="true" className="absolute top-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                                    <span
+                                        aria-hidden="true"
+                                        className="absolute top-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-bold text-white tabular-nums"
+                                    >
                                         {i + 1}
                                     </span>
                                     <span className="sr-only">
                                         Ampliar la foto {i + 1}: {textoTipo(f.tipo)}, {f.nombre}
                                     </span>
                                 </button>
-                                <div className="flex items-center gap-1 p-2">
-                                    <div className="min-w-0 flex-1">
+                                {/* Con el dedo, Eliminar lleva su palabra: si no cabe junto al tipo, baja a otra línea */}
+                                <div className="flex flex-wrap items-center gap-1 p-2">
+                                    <div className="min-w-0 flex-1 basis-20">
                                         <TipoFoto evidencia={f} deshabilitado={!puedeClasificar} />
                                     </div>
                                     <MarcaIa foto={f} />
-                                    {puedeEliminar && <EliminarEvidencia evidencia={f} deshabilitado={deshabilitado} />}
+                                    {puedeEliminar && <EliminarEvidencia evidencia={f} de={`la foto ${i + 1}`} deshabilitado={deshabilitado} />}
                                 </div>
                                 <DanoIa foto={f} />
                             </li>

@@ -5,6 +5,7 @@ namespace App\Services\Drivin;
 use App\Enums\EstadoInforme;
 use App\Enums\EstadoOrden;
 use App\Models\Asignacion;
+use App\Models\Carga;
 use App\Models\InformeDiario;
 use App\Models\LineaServicio;
 use App\Models\MotivoRechazo;
@@ -14,6 +15,7 @@ use App\Models\Sucursal;
 use App\Models\User;
 use App\Models\Vehiculo;
 use App\Services\ConsolidadorInforme;
+use App\Support\Alcance;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use PhpOffice\PhpSpreadsheet\Shared\Date as FechaExcel;
@@ -27,11 +29,16 @@ use PhpOffice\PhpSpreadsheet\Shared\Date as FechaExcel;
  *   mezcla = aprobada con faltante (entrega parcial, p. ej. llegó el sofá pero no la mesa).
  * - Avería solo si el motivo reporta daño físico (RF-08).
  * - Sede y sucursal salen del esquema ("CALI SUR") o del nombre del plan (alias Drivin de la sucursal), de la
- *   columna "Cliente corporativo" (la sede: TuGo, Sodimac…) o de la sede por defecto elegida en la revisión.
+ *   columna "Cliente corporativo" (la sede: TuGo, Sodimac…) o de la sede por defecto elegida en la revisión. Solo
+ *   cuentan las sedes de empresas que reciben la línea logística (las demás no tienen informe de esta línea). La
+ *   operación de la carga nunca decide de qué sede es una fila: la misma fila es de la misma sede en cualquier carga.
+ * - La carga es de la operación elegida al subirla (empresa, sede y sucursal; sin empresa, todas): las filas de otras
+ *   operaciones no se importan y solo se cuentan, sin mostrar nada de ellas. En la carga de una sucursal, las filas de
+ *   su sede sin la sucursal identificada quedan en esa sucursal, con un aviso.
  * - El auxiliar es la persona con la cédula de "Entregado por" (su cuenta de Drivin) o, si no la trae, la que
- *   coincide con el nombre del asistente del conductor.
- * - Solo entra el personal de la operación: una orden cuya persona no tiene asignación en esa empresa (y en esa sede,
- *   si la asignación dice una) queda por fuera, salvo que en la revisión se marque para incluirla.
+ *   coincide con el nombre del asistente del conductor entre el personal de la operación de la fila.
+ * - Solo entra el personal de la operación: una orden cuya persona no tiene asignación de la línea logística en esa
+ *   empresa (y en esa sede, si la asignación dice una) queda por fuera, salvo que en la revisión se marque para incluirla.
  */
 class AnalizadorPreliquidacion
 {
@@ -48,6 +55,10 @@ class AnalizadorPreliquidacion
 
     private const PATRON_FALTANTE = '/faltant|incomplet|parcial/';
 
+    private const ESQUEMA_DE_VARIAS_SEDES = 'El esquema coincide con sucursales de varias sedes: falta el cliente corporativo en Drivin.';
+
+    private const SUCURSAL_DE_OTRA_SEDE = 'El esquema o el plan dicen una sucursal de otra sede que el cliente corporativo: revisa la fila en Drivin.';
+
     /** @var array<string, string> alias normalizado => estado */
     private array $estados = [];
 
@@ -60,20 +71,40 @@ class AnalizadorPreliquidacion
     /** @var Collection<int, Sede> */
     private Collection $sedes;
 
+    /** @var array<int, int> sede => su empresa */
+    private array $empresaDe = [];
+
     /** @var array<string, int> */
     private array $vehiculos = [];
 
     /** @var Collection<int, array{id: int, tokens: list<string>, nombre: string}> el personal activo, por nombre */
     private Collection $personas;
 
-    /** @var array<string, int> cédula => persona (activa o no: sus entregas pasadas siguen siendo suyas) */
+    /**
+     * @var array<string, int> cédula => persona (activa o no, y también retirada: sus entregas pasadas siguen siendo
+     *                         suyas). Si un retirado y alguien vigente comparten la cédula (lo recontrataron), es la del vigente.
+     */
     private array $porCedula = [];
+
+    /** @var array<int, true> las personas retiradas (con borrado suave) */
+    private array $retiradas = [];
+
+    /** @var array<int, list<string>> las palabras del nombre de cada persona, para compararlo con el del archivo */
+    private array $palabras = [];
+
+    /** @var array<string, Collection<int, array{id: int, tokens: list<string>, nombre: string}>> sede|fecha => el personal de esa operación ese día */
+    private array $deLaOperacion = [];
 
     /** @var array<string, int> */
     private array $motivos = [];
 
     /** @var Collection<int, Collection<int, Asignacion>> las asignaciones de cada persona */
     private Collection $asignaciones;
+
+    private int $logistica;
+
+    /** Lo que ve quien revisa: de otras operaciones no se dice dónde está asignada una persona ni qué carga trajo una orden. */
+    private Alcance $alcance;
 
     public function __construct()
     {
@@ -87,11 +118,14 @@ class AnalizadorPreliquidacion
     /**
      * @param  array{encabezados: array<int, string>, filas: list<array{fila: int, valores: array<int, mixed>}>}  $lectura
      * @param  array<string, int|null>  $mapeo
-     * @param  array{sede_id?: int|null, sucursal_id?: int|null, incluir?: list<string>}  $opciones
+     * @param  array{sede_id?: int|null, sucursal_id?: int|null, incluir?: list<string>}  $opciones  lo ajustado en la revisión
+     * @param  array{operacion?: array{empresa_id: int|null, sede_id: int|null, sucursal_id: int|null}, alcance?: Alcance, agregaVehiculos?: bool}  $contexto  la operación de la carga, lo que ve quien revisa y si al importar se agregan los vehículos nuevos a Flota
      */
-    public function analizar(array $lectura, array $mapeo, array $opciones = []): array
+    public function analizar(array $lectura, array $mapeo, array $opciones = [], array $contexto = []): array
     {
         $faltantes = array_values(array_filter(MapeoColumnas::obligatorios(), fn ($c) => ($mapeo[$c] ?? null) === null));
+        $operacion = ($contexto['operacion'] ?? []) + ['empresa_id' => null, 'sede_id' => null, 'sucursal_id' => null];
+        $this->alcance = $contexto['alcance'] ?? Alcance::todo();
 
         $base = [
             'columnasFaltantes' => $faltantes,
@@ -106,6 +140,7 @@ class AnalizadorPreliquidacion
             'grupos' => [],
             'fueraDeOperacion' => [],
             'ordenesFuera' => 0,
+            'otraOperacion' => ['filas' => 0, 'ordenes' => 0],
             'totales' => ['ordenes' => 0, 'asignadas' => 0, 'realizadas' => 0, 'devoluciones' => 0, 'faltantes' => 0, 'averias' => 0, 'efectividad' => 0.0],
         ];
 
@@ -117,8 +152,15 @@ class AnalizadorPreliquidacion
 
         $errores = [];
         $filasConError = [];
-        $avisos = ['vehiculos' => [], 'auxiliares' => [], 'motivos' => [], 'sinAuxiliar' => 0, 'sinPlaca' => 0, 'sedePorDefecto' => 0];
+        $avisos = [
+            'vehiculos' => [], 'auxiliares' => [], 'motivos' => [], 'conductores' => [], 'otraSucursal' => [], 'entregadoPor' => [], 'asignacionPosterior' => [],
+            'sinAuxiliar' => 0, 'sinPlaca' => 0, 'sedePorDefecto' => 0, 'agregaVehiculos' => $contexto['agregaVehiculos'] ?? true,
+            // En la carga de una sucursal: las filas y órdenes de su sede que quedaron en ella sin decir su sucursal
+            'sucursalDeLaCarga' => ['filas' => 0, 'ordenes' => 0, 'nombre' => $operacion['sucursal_id'] ? $this->sedes->flatMap->sucursales->firstWhere('id', $operacion['sucursal_id'])?->nombre : null],
+        ];
         $ordenes = [];
+        // Las filas de otras operaciones solo se cuentan (filas y órdenes): no se valida ni se muestra nada de ellas
+        $otraOperacion = ['filas' => 0, 'ordenes' => []];
 
         $valor = function (array $valores, string $campo) use ($mapeo) {
             $i = $mapeo[$campo] ?? null;
@@ -136,8 +178,31 @@ class AnalizadorPreliquidacion
         };
 
         foreach ($lectura['filas'] as ['fila' => $fila, 'valores' => $valores]) {
-            $fecha = $this->fecha($valor($valores, 'fecha'));
             $codigo = (string) ($valor($valores, 'codigo_orden') ?? '');
+
+            // Primero, de qué operación es la fila: si es de otra, solo se cuenta
+            $ruta = $valor($valores, 'ruta');
+            [$sedeId, $sucursalId, $porDefecto, $problema] = $this->resolverSedeSucursal($valor($valores, 'esquema'), $ruta, $valor($valores, 'cliente'), $valor($valores, 'ciudad'), $opciones, $operacion);
+            // En la carga de una sucursal, una fila de su sede que no dice su sucursal es de esa sucursal: si se contara como
+            // de otra operación nadie podría importarla (el mismo archivo no se carga otra vez para toda la sede). Se avisa
+            $enLaSucursalDeLaCarga = $sedeId !== null && $sucursalId === null && $operacion['sucursal_id'] !== null && $sedeId === $operacion['sede_id'];
+            if ($enLaSucursalDeLaCarga) {
+                $sucursalId = $operacion['sucursal_id'];
+            }
+            if ($sedeId && ! $this->enLaOperacion($sedeId, $sucursalId, $operacion)) {
+                $otraOperacion['filas']++;
+                $otraOperacion['ordenes'][$valor($valores, 'fecha').'|'.$codigo] = true;
+
+                continue;
+            }
+            if (! $sedeId) {
+                $delEsquema = $problema === self::ESQUEMA_DE_VARIAS_SEDES;
+                $error($fila, $delEsquema ? 'esquema' : 'cliente', $problema ?? 'No se pudo identificar la sede ni la sucursal. Elige una sede por defecto en la revisión.', $delEsquema ? $valor($valores, 'esquema') : ($ruta ?? $valor($valores, 'cliente')));
+
+                continue;
+            }
+
+            $fecha = $this->fecha($valor($valores, 'fecha'));
             $estadoTexto = MapeoColumnas::normalizar((string) $valor($valores, 'estado'));
             $estado = $this->estados[$estadoTexto] ?? null;
 
@@ -153,14 +218,6 @@ class AnalizadorPreliquidacion
             }
             if (! $estado) {
                 $error($fila, 'estado', $estadoTexto === '' ? 'La fila no tiene estado.' : 'Estado no reconocido: debe ser aprobada, rechazada, pendiente o parcial.', $valor($valores, 'estado'));
-
-                continue;
-            }
-
-            $ruta = $valor($valores, 'ruta');
-            [$sedeId, $sucursalId, $porDefecto] = $this->resolverSedeSucursal($valor($valores, 'esquema'), $ruta, $valor($valores, 'cliente'), $valor($valores, 'ciudad'), $opciones);
-            if (! $sedeId) {
-                $error($fila, 'cliente', 'No se pudo identificar la sede ni la sucursal. Elige una sede por defecto en la revisión.', $ruta ?? $valor($valores, 'cliente'));
 
                 continue;
             }
@@ -181,6 +238,8 @@ class AnalizadorPreliquidacion
                     'sede_id' => $sedeId,
                     'sucursal_id' => $sucursalId,
                     'sede_por_defecto' => $porDefecto,
+                    // Con la sede por defecto ya hay su propio aviso
+                    'sucursal_de_la_carga' => $enLaSucursalDeLaCarga && ! $porDefecto,
                     'ruta' => $ruta ? mb_substr((string) $ruta, 0, 150) : null,
                     'placa' => Vehiculo::normalizarPlaca($placaCruda ? (string) $placaCruda : null),
                     'auxiliar_nombre' => $auxiliarCrudo ? mb_substr(trim((string) $auxiliarCrudo), 0, 150) : null,
@@ -229,7 +288,9 @@ class AnalizadorPreliquidacion
         $finales = [];
         foreach ($ordenes as $clave => $o) {
             if (isset($existentes[$clave])) {
-                $error($o['fila'], 'codigo_orden', "La orden {$o['codigo_orden']} del {$o['fecha_operacion']} ya fue importada (carga #{$existentes[$clave]}).", $o['codigo_orden']);
+                // La carga que la trajo se nombra solo si quien revisa la puede abrir
+                [$cargaId, $visible] = $existentes[$clave];
+                $error($o['fila'], 'codigo_orden', "La orden {$o['codigo_orden']} del {$o['fecha_operacion']} ya fue importada".($visible ? " (carga #{$cargaId})." : ' en otra carga.'), $o['codigo_orden']);
 
                 continue;
             }
@@ -239,19 +300,45 @@ class AnalizadorPreliquidacion
                 continue;
             }
 
-            if ($ajena = $this->fueraDeOperacion($o)) {
-                $quien = $ajena['clave'];
-                $fuera[$quien] ??= [...$ajena, 'incluida' => isset($incluir[$quien]), 'ordenes' => 0, 'entregas' => 0, 'operaciones' => []];
+            $persona = $this->identificar($o);
+            $o['auxiliar_id'] = $persona['id'];
+            if ($persona['motivo'] !== null) {
+                // Una fila por persona y sede: incluirla en una operación no la incluye en las demás del archivo. La
+                // clave sola (sin la sede) es la de las revisiones de antes y vale para todas
+                $deQuien = $o['auxiliar_cedula'] ?? MapeoColumnas::normalizar($o['auxiliar_nombre']);
+                $quien = $deQuien.'|'.$o['sede_id'];
+                $incluida = isset($incluir[$quien]) || isset($incluir[$deQuien]);
+                $fuera[$quien] ??= [
+                    'clave' => $quien,
+                    'nombre' => $o['auxiliar_nombre'] ?? 'Sin nombre',
+                    'cedula' => $o['auxiliar_cedula'],
+                    'usuarioId' => $persona['persona'],
+                    'motivo' => $persona['motivo'],
+                    'asignadoA' => $persona['persona'] ? $this->asignadaA($persona['persona'], $o['fecha_operacion']) : [],
+                    'incluida' => $incluida,
+                    'ordenes' => 0,
+                    'entregas' => 0,
+                    'operacion' => $this->operacion($o['sede_id']),
+                ];
                 $fuera[$quien]['ordenes']++;
                 $fuera[$quien]['entregas'] += max(1, count($o['productos']));
-                $fuera[$quien]['operaciones'][$this->operacion($o['sede_id'])] = true;
-                if (! isset($incluir[$quien])) {
+                if (! $incluida) {
                     continue;
+                }
+            } elseif ($persona['id'] !== null) {
+                $nombre = $o['auxiliar_nombre'] ?? 'C.C. '.$o['auxiliar_cedula'];
+                if (! $this->cubreSucursal($persona['id'], $o)) {
+                    $avisos['otraSucursal'][$nombre] = ($avisos['otraSucursal'][$nombre] ?? 0) + 1;
+                }
+                if ($this->asignadaDespues($persona['id'], $o)) {
+                    $avisos['asignacionPosterior'][$nombre] = ($avisos['asignacionPosterior'][$nombre] ?? 0) + 1;
                 }
             }
 
             $finales[] = $this->cerrarOrden($o, $avisos);
         }
+
+        $avisos = $this->formatearAvisos($avisos);
 
         return [
             ...$base,
@@ -259,17 +346,16 @@ class AnalizadorPreliquidacion
             'errores' => array_slice($errores, 0, self::MAX_ERRORES_DETALLE),
             'totalErrores' => count($errores),
             'filasConError' => count($filasConError),
-            'advertencias' => $this->formatearAvisos($avisos),
-            'totalAdvertencias' => count($avisos['vehiculos']) + count($avisos['auxiliares']) + count($avisos['motivos'])
-                + ($avisos['sinAuxiliar'] ? 1 : 0) + ($avisos['sinPlaca'] ? 1 : 0) + ($avisos['sedePorDefecto'] ? 1 : 0),
+            'advertencias' => $avisos,
+            'totalAdvertencias' => collect($avisos)->sum(fn ($a) => max(1, count($a['items']))),
             'fechas' => collect($finales)->countBy('fecha_operacion')->sortKeys()->all(),
             'grupos' => $this->grupos($finales),
             'fueraDeOperacion' => collect($fuera)
-                ->map(fn ($p) => [...$p, 'operaciones' => array_keys($p['operaciones'])])
                 ->sortBy([['incluida', 'asc'], ['ordenes', 'desc'], ['nombre', 'asc']])
                 ->values()
                 ->all(),
             'ordenesFuera' => collect($fuera)->where('incluida', false)->sum('ordenes'),
+            'otraOperacion' => ['filas' => $otraOperacion['filas'], 'ordenes' => count($otraOperacion['ordenes'])],
             'totales' => $this->totales($finales),
         ];
     }
@@ -301,12 +387,22 @@ class AnalizadorPreliquidacion
             $avisos['vehiculos'][$o['placa']] = ($avisos['vehiculos'][$o['placa']] ?? 0) + 1;
         }
 
-        $auxiliarId = $this->auxiliarDe($o);
+        $auxiliarId = $o['auxiliar_id'];
         if (! $o['auxiliar_nombre'] && ! $o['auxiliar_cedula']) {
             $avisos['sinAuxiliar']++;
         } elseif (! $auxiliarId) {
             $quien = trim(($o['auxiliar_nombre'] ?? 'Sin nombre').($o['auxiliar_cedula'] ? " · C.C. {$o['auxiliar_cedula']}" : ''));
             $avisos['auxiliares'][$quien] = ($avisos['auxiliares'][$quien] ?? 0) + 1;
+        } elseif ($o['auxiliar_cedula'] && $o['auxiliar_nombre'] && ! $this->mismoNombre($auxiliarId, $o['auxiliar_nombre'])) {
+            // La cuenta de Drivin ("Entregado por") manda, pero si es de otra persona que el asistente, conviene saberlo
+            $quien = "{$o['auxiliar_nombre']} · cuenta de C.C. {$o['auxiliar_cedula']}";
+            $avisos['entregadoPor'][$quien] = ($avisos['entregadoPor'][$quien] ?? 0) + 1;
+        }
+
+        // El conductor no decide si la orden entra (solo llega su nombre), pero si no está en la operación se avisa
+        $conductor = is_string($o['conductor']) ? trim($o['conductor']) : '';
+        if ($conductor !== '' && ! is_int($this->porNombre($conductor, $this->personalDe($o['sede_id'], $o['fecha_operacion'])))) {
+            $avisos['conductores'][$conductor] = ($avisos['conductores'][$conductor] ?? 0) + 1;
         }
 
         // Un producto se entregó si Drivin lo dice (unidades entregadas) o, sin ese dato, si su fila quedó aprobada
@@ -323,6 +419,10 @@ class AnalizadorPreliquidacion
 
         if ($o['sede_por_defecto']) {
             $avisos['sedePorDefecto']++;
+        }
+        if ($o['sucursal_de_la_carga']) {
+            $avisos['sucursalDeLaCarga']['ordenes']++;
+            $avisos['sucursalDeLaCarga']['filas'] += count($o['estados']);
         }
 
         return [
@@ -364,55 +464,164 @@ class AnalizadorPreliquidacion
     }
 
     /**
-     * La persona de una orden. Con una cédula aún no registrada, el nombre solo puede ser de alguien sin cédula (si
-     * no, la orden quedaría con otra persona: "Fernando Plaza" para "JUAN FERNANDO PLAZA BENAVIDES"); queda con la
-     * cédula hasta registrarla.
+     * Quién hizo la orden y si hace parte de su operación.
+     *
+     * - Con la cédula de "Entregado por", es esa persona (también si ya se retiró) y nunca otra por el nombre: si la
+     *   cédula aún no está registrada, la orden queda con ella hasta registrarla ("Fernando Plaza" no es "JUAN
+     *   FERNANDO PLAZA GIRALDO" de otra empresa, y una orden mal atribuida ya no se corrige sola al registrar la cédula).
+     * - Sin cédula, por el nombre, solo entre el personal de la operación de la fila. Si no está allí, se busca en todo
+     *   el personal solo para decir por qué queda por fuera: esa coincidencia por nombre nunca se le atribuye. Y solo con
+     *   el nombre completo se dice quién es (y se ofrece asignarla): "Fernando Plaza" de otra empresa es apenas una
+     *   posible coincidencia de "JUAN FERNANDO PLAZA GIRALDO", sin nombrarlo ni decir dónde trabaja.
+     * - Un nombre que coincide con varias personas es ambiguo: hace falta la cédula. También el que dentro de la
+     *   operación solo coincide en parte con alguien ("Fernando Plaza") si otra persona registrada, de donde sea, tiene
+     *   ese nombre completo ("Juan Fernando Plaza Giraldo").
+     *
+     * Devuelve a quién se le atribuye (id; null: queda con el nombre y la cédula de Drivin), por qué queda por fuera
+     * (motivo; null si hace parte de la operación o si la orden no dice quién la hizo: de esa queda su propio aviso) y
+     * la persona que se encontró por su cédula o su nombre completo, para el enlace que la asigna.
+     *
+     * @return array{id: int|null, motivo: string|null, persona: int|null}
      */
-    private function auxiliarDe(array $o): ?int
+    private function identificar(array $o): array
     {
-        return ($o['auxiliar_cedula'] ? ($this->porCedula[$o['auxiliar_cedula']] ?? null) : null)
-            ?? ($o['auxiliar_nombre'] ? $this->resolverPersona($o['auxiliar_nombre'], sinCedula: $o['auxiliar_cedula'] !== null) : null);
+        $nombre = $o['auxiliar_nombre'];
+        if (! $nombre && ! $o['auxiliar_cedula']) {
+            return ['id' => null, 'motivo' => null, 'persona' => null];
+        }
+
+        if ($o['auxiliar_cedula']) {
+            $id = $this->porCedula[$o['auxiliar_cedula']] ?? null;
+
+            return ['id' => $id, 'motivo' => $id ? $this->motivo($id, $o['sede_id'], $o['fecha_operacion']) : 'sin_registrar', 'persona' => $id];
+        }
+
+        $deLaOperacion = $this->porNombre($nombre, $this->personalDe($o['sede_id'], $o['fecha_operacion']));
+        if (is_int($deLaOperacion)) {
+            // Una coincidencia parcial ("Fernando Plaza") no gana a quien tiene el nombre completo del archivo ("Juan
+            // Fernando Plaza Giraldo") aunque esa persona sea de otra operación, esté inactiva o se haya retirado (la carga
+            // es a día vencido: llega la última jornada de quien se fue): hace falta la cédula
+            $principal = self::nombrePrincipal($nombre);
+            $otroConEseNombre = ! $this->esNombreCompleto($deLaOperacion, $nombre)
+                && collect($this->palabras)->contains(fn (array $p) => implode(' ', $p) === $principal);
+
+            return $otroConEseNombre
+                ? ['id' => null, 'motivo' => 'ambiguo', 'persona' => null]
+                : ['id' => $deLaOperacion, 'motivo' => null, 'persona' => $deLaOperacion];
+        }
+
+        $cualquiera = $deLaOperacion === false ? false : $this->porNombre($nombre, $this->personas);
+
+        return match (true) {
+            $cualquiera === false => ['id' => null, 'motivo' => 'ambiguo', 'persona' => null],
+            $cualquiera === null => ['id' => null, 'motivo' => 'sin_registrar', 'persona' => null],
+            ! $this->esNombreCompleto($cualquiera, $nombre) => ['id' => null, 'motivo' => 'posible_coincidencia', 'persona' => null],
+            default => ['id' => null, 'motivo' => $this->motivo($cualquiera, $o['sede_id'], $o['fecha_operacion']) ?? 'otra_operacion', 'persona' => $cualquiera],
+        };
+    }
+
+    /** Si el nombre del archivo (el del asistente principal) es exactamente el nombre completo de esa persona. */
+    private function esNombreCompleto(int $persona, string $nombre): bool
+    {
+        return implode(' ', $this->palabras[$persona] ?? []) === self::nombrePrincipal($nombre);
     }
 
     /**
-     * Si la persona de la orden no hace parte de su operación, quién es y por qué (null si sí, o si la orden no dice
-     * quién la hizo: de esa queda su propio aviso). Hace parte quien tiene una asignación en la empresa de la sede (si
-     * la asignación dice una sede, esa misma) o en toda la línea logística. Una asignación que ya había terminado en la
-     * fecha de la orden no cuenta; la de inicio no se revisa, porque la carga es a día vencido y el personal suele
-     * registrarse después de sus primeras jornadas.
-     *
-     * @return array{clave: string, nombre: string, cedula: string|null, usuarioId: int|null, motivo: string, asignadoA: list<string>}|null
+     * Por qué una persona no hace parte de la operación de una fila (null si sí). Hace parte quien tiene una asignación
+     * de la línea logística en la empresa de la sede (si la asignación dice una sede, esa misma) o en toda la línea. Una
+     * asignación que ya había terminado en la fecha de la orden no cuenta; la de inicio no se revisa, porque la carga es
+     * a día vencido y el personal suele registrarse después de sus primeras jornadas.
      */
-    private function fueraDeOperacion(array $o): ?array
+    private function motivo(int $persona, int $sedeId, string $fecha): ?string
     {
-        if (! $o['auxiliar_nombre'] && ! $o['auxiliar_cedula']) {
-            return null;
+        $vigentes = $this->vigentesDe($persona, $fecha);
+        $empresa = $this->empresaDe[$sedeId] ?? null;
+        $enElLugar = $vigentes->filter(fn (Asignacion $a) => ($a->empresa_id === null || $a->empresa_id === $empresa) && ($a->sede_id === null || $a->sede_id === $sedeId));
+
+        return match (true) {
+            $enElLugar->contains(fn (Asignacion $a) => $a->lineas->contains('id', $this->logistica)) => null,
+            isset($this->retiradas[$persona]) => 'retirada',
+            $vigentes->isEmpty() => 'sin_asignacion',
+            // Trabaja allí, pero en otra línea (aseo, personal…): no es personal de la operación logística
+            $enElLugar->isNotEmpty() => 'otra_linea',
+            default => 'otra_operacion',
+        };
+    }
+
+    /** @return Collection<int, Asignacion> las asignaciones de una persona que no habían terminado en esa fecha */
+    private function vigentesDe(int $persona, string $fecha): Collection
+    {
+        return ($this->asignaciones[$persona] ?? collect())
+            ->filter(fn (Asignacion $a) => $a->fecha_fin === null || $a->fecha_fin->toDateString() >= $fecha);
+    }
+
+    /**
+     * El personal de la operación de una sede en una fecha: con una asignación de la línea logística que la cubre. Es
+     * donde se busca a una persona por su nombre.
+     *
+     * @return Collection<int, array{id: int, tokens: list<string>, nombre: string}>
+     */
+    private function personalDe(int $sedeId, string $fecha): Collection
+    {
+        return $this->deLaOperacion["{$sedeId}|{$fecha}"] ??= $this->personas
+            ->filter(fn ($p) => $this->motivo($p['id'], $sedeId, $fecha) === null)
+            ->values();
+    }
+
+    /**
+     * Si alguna de sus asignaciones en la operación cubre la sucursal de la orden. No la deja por fuera (la programación
+     * permite cubrir otra sucursal de la misma línea): solo se avisa.
+     */
+    private function cubreSucursal(int $persona, array $o): bool
+    {
+        if ($o['sucursal_id'] === null) {
+            return true;
         }
+        $empresa = $this->empresaDe[$o['sede_id']] ?? null;
 
-        $id = $this->auxiliarDe($o);
-        $empresa = $this->sedes->firstWhere('id', $o['sede_id'])?->empresa_id;
-        $vigentes = ($id ? ($this->asignaciones[$id] ?? collect()) : collect())
-            ->filter(fn (Asignacion $a) => $a->fecha_fin === null || $a->fecha_fin->toDateString() >= $o['fecha_operacion']);
+        return $this->vigentesDe($persona, $o['fecha_operacion'])->contains(fn (Asignacion $a) => $a->lineas->contains('id', $this->logistica)
+            && ($a->empresa_id === null || $a->empresa_id === $empresa)
+            && ($a->sede_id === null || $a->sede_id === $o['sede_id'])
+            && ($a->sucursal_id === null || $a->sucursal_id === $o['sucursal_id']));
+    }
 
-        $vinculada = $vigentes->contains(fn (Asignacion $a) => $a->empresa_id === null
-            ? $a->lineas->contains('modulo', LineaServicio::LOGISTICA)
-            : $a->empresa_id === $empresa && ($a->sede_id === null || $a->sede_id === $o['sede_id']));
-        if ($vinculada) {
-            return null;
-        }
+    /**
+     * Si su asignación en la operación empezó después de la jornada. No la deja por fuera (la carga es a día vencido y el
+     * personal se registra tarde: que Drivin diga que entregó allí ese día es evidencia de que trabajó allí): solo se
+     * avisa, por si la fecha de inicio quedó mal o ese día trabajaba en otra empresa.
+     */
+    private function asignadaDespues(int $persona, array $o): bool
+    {
+        $empresa = $this->empresaDe[$o['sede_id']] ?? null;
 
-        return [
-            'clave' => $o['auxiliar_cedula'] ?? MapeoColumnas::normalizar($o['auxiliar_nombre']),
-            'nombre' => $o['auxiliar_nombre'] ?? 'Sin nombre',
-            'cedula' => $o['auxiliar_cedula'],
-            'usuarioId' => $id,
-            'motivo' => match (true) {
-                $id === null => 'sin_registrar',
-                $vigentes->isEmpty() => 'sin_asignacion',
-                default => 'otra_operacion',
-            },
-            'asignadoA' => $vigentes->map(fn (Asignacion $a) => $a->lugar())->unique()->values()->all(),
-        ];
+        return ! $this->vigentesDe($persona, $o['fecha_operacion'])->contains(fn (Asignacion $a) => $a->lineas->contains('id', $this->logistica)
+            && ($a->empresa_id === null || $a->empresa_id === $empresa)
+            && ($a->sede_id === null || $a->sede_id === $o['sede_id'])
+            && ($a->fecha_inicio === null || $a->fecha_inicio->toDateString() <= $o['fecha_operacion']));
+    }
+
+    /**
+     * Dónde está asignada (para quien revisa, saber si es un error de asignación). Solo los lugares que quien revisa
+     * ve: de otras operaciones no se dice nada.
+     *
+     * @return list<string>
+     */
+    private function asignadaA(int $persona, string $fecha): array
+    {
+        return $this->vigentesDe($persona, $fecha)
+            ->filter(fn (Asignacion $a) => $this->alcance->incluye($a->empresa_id, $a->sede_id, $a->sucursal_id))
+            ->map(fn (Asignacion $a) => $a->lugar())
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /** Si la fila es de la operación de la carga (sin empresa: todas). */
+    private function enLaOperacion(int $sedeId, ?int $sucursalId, array $operacion): bool
+    {
+        return ($operacion['empresa_id'] === null || $operacion['empresa_id'] === ($this->empresaDe[$sedeId] ?? null))
+            && ($operacion['sede_id'] === null || $operacion['sede_id'] === $sedeId)
+            && ($operacion['sucursal_id'] === null || $operacion['sucursal_id'] === $sucursalId);
     }
 
     /** "Ditransa · TuGo": la empresa y la sede de una orden. */
@@ -425,9 +634,22 @@ class AnalizadorPreliquidacion
 
     private function cargarMaestros(): void
     {
+        // Cada análisis parte de cero: los datos maestros pueden haber cambiado desde el anterior
+        $this->vehiculos = $this->porCedula = $this->retiradas = $this->palabras = $this->deLaOperacion = $this->motivos = [];
+        $this->logistica = LineaServicio::logistica()->id;
+
+        // Solo las sedes de empresas que reciben la línea logística: en las demás, las órdenes quedarían por fuera de
+        // todo informe, seguimiento y tablero de la línea
+        $this->sedes = Sede::query()
+            ->whereHas('empresa', fn ($q) => $q->whereHas('lineas', fn ($l) => $l->whereKey($this->logistica)))
+            ->with('sucursales:id,sede_id,nombre,ciudad,activo', 'empresa:id,nombre')
+            ->get();
+        $sedes = $this->sedes->modelKeys();
+        $this->empresaDe = $this->sedes->pluck('empresa_id', 'id')->all();
+
         $this->sucursalesPorAlias = Sucursal::query()
             ->whereNotNull('alias_drivin')
-            ->whereNotNull('sede_id')
+            ->whereIn('sede_id', $sedes)
             ->get(['id', 'sede_id', 'alias_drivin'])
             ->map(fn (Sucursal $s) => ['id' => $s->id, 'sede_id' => $s->sede_id, 'alias' => MapeoColumnas::normalizar($s->alias_drivin)])
             ->filter(fn ($s) => $s['alias'] !== '')
@@ -435,11 +657,10 @@ class AnalizadorPreliquidacion
             ->values();
 
         $this->sucursalesConSede = Sucursal::query()
-            ->whereNotNull('sede_id')
+            ->whereIn('sede_id', $sedes)
             ->get(['id', 'sede_id', 'nombre', 'alias_drivin'])
             ->map(fn (Sucursal $s) => ['id' => $s->id, 'sede_id' => $s->sede_id, 'nombre' => MapeoColumnas::normalizar($s->nombre), 'alias' => MapeoColumnas::normalizar($s->alias_drivin)]);
 
-        $this->sedes = Sede::with('sucursales:id,sede_id,nombre,ciudad,activo', 'empresa:id,nombre')->get();
         $this->asignaciones = Asignacion::with(['lineas:id,modulo', 'empresa:id,nombre', 'sede:id,nombre', 'sucursal:id,nombre'])
             ->get(['id', 'user_id', 'empresa_id', 'sede_id', 'sucursal_id', 'fecha_inicio', 'fecha_fin'])
             ->groupBy('user_id');
@@ -451,13 +672,21 @@ class AnalizadorPreliquidacion
             }
         }
 
-        $this->porCedula = User::whereNotNull('cedula')->pluck('id', 'cedula')->mapWithKeys(fn ($id, $cedula) => [(string) $cedula => $id])->all();
-        $this->personas = User::where('activo', true)->get(['id', 'name', 'cedula'])->map(fn (User $u) => [
-            'id' => $u->id,
-            'conCedula' => filled($u->cedula),
-            'nombre' => MapeoColumnas::normalizar($u->name),
-            'tokens' => array_values(array_filter(explode(' ', MapeoColumnas::normalizar($u->name)))),
-        ]);
+        // Primero los retirados: si alguien vigente tiene la misma cédula (lo recontrataron), la cédula es suya
+        $usuarios = User::withTrashed()->get(['id', 'name', 'cedula', 'activo', 'deleted_at'])->sortBy(fn (User $u) => $u->trashed() ? 0 : 1);
+        foreach ($usuarios as $u) {
+            $this->palabras[$u->id] = self::palabras($u->name);
+            if ($u->trashed()) {
+                $this->retiradas[$u->id] = true;
+            }
+            if (filled($u->cedula)) {
+                $this->porCedula[(string) $u->cedula] = $u->id;
+            }
+        }
+        $this->personas = $usuarios
+            ->filter(fn (User $u) => $u->activo && ! $u->trashed())
+            ->map(fn (User $u) => ['id' => $u->id, 'nombre' => MapeoColumnas::normalizar($u->name), 'tokens' => $this->palabras[$u->id]])
+            ->values();
 
         // Los inactivos (Parámetros) ya no se reconocen: la orden guarda solo el texto de Drivin
         foreach (MotivoRechazo::where('activo', true)->get(['id', 'nombre']) as $m) {
@@ -468,22 +697,45 @@ class AnalizadorPreliquidacion
     /**
      * @param  mixed  $esquema  "Nombre del Esquema" de Drivin: la sucursal ("CALI SUR")
      * @param  mixed  $clienteCorporativo  columna "Cliente corporativo" de Drivin: la sede (TuGo, Sodimac…)
-     * @return array{0: int|null, 1: int|null, 2: bool} sede, sucursal y si se usó la sede por defecto
+     * @param  array{empresa_id: int|null, sede_id: int|null, sucursal_id: int|null}  $operacion  la de la carga
+     * @return array{0: int|null, 1: int|null, 2: bool, 3: string|null} sede, sucursal, si se usó la sede por defecto y,
+     *                                                                  sin sede, por qué
      */
-    private function resolverSedeSucursal(mixed $esquema, mixed $ruta, mixed $clienteCorporativo, mixed $ciudad, array $opciones): array
+    private function resolverSedeSucursal(mixed $esquema, mixed $ruta, mixed $clienteCorporativo, mixed $ciudad, array $opciones, array $operacion): array
     {
+        $sedeNorm = MapeoColumnas::normalizar((string) $clienteCorporativo);
+        $delCliente = $sedeNorm === '' ? null : $this->sedes->first(fn (Sede $s) => in_array($sedeNorm, [MapeoColumnas::normalizar($s->nombre), MapeoColumnas::normalizar($s->codigo)], true));
+        // El esquema o el plan dicen la sucursal; si el cliente corporativo dice otra sede, no se elige uno en silencio
+        $conCliente = fn (int $sedeId, int $sucursalId) => $delCliente && $delCliente->id !== $sedeId
+            ? [null, null, false, self::SUCURSAL_DE_OTRA_SEDE]
+            : [$sedeId, $sucursalId, false, null];
+
         // El esquema es el nombre de la sucursal (o su alias en Drivin); si dos sedes tienen una sucursal con ese
-        // nombre, decide el cliente corporativo
+        // nombre, decide el cliente corporativo o, sin él, el plan (entre esas sucursales). Nunca la operación de la
+        // carga: la misma fila sería de una sede en una carga y de otra sede en otra
         $esquemaNorm = MapeoColumnas::normalizar((string) $esquema);
+        $deVariasSedes = null;
         if ($esquemaNorm !== '') {
             $candidatas = $this->sucursalesConSede->filter(fn ($s) => $esquemaNorm === $s['nombre'] || ($s['alias'] !== '' && ($esquemaNorm === $s['alias'] || str_starts_with($s['alias'], $esquemaNorm.' '))));
-            if ($candidatas->count() > 1) {
-                $sedeNorm = MapeoColumnas::normalizar((string) $clienteCorporativo);
-                $sede = $this->sedes->first(fn (Sede $s) => in_array($sedeNorm, [MapeoColumnas::normalizar($s->nombre), MapeoColumnas::normalizar($s->codigo)], true));
-                $candidatas = $sede ? $candidatas->where('sede_id', $sede->id) : collect();
+            if ($candidatas->count() > 1 && $delCliente) {
+                $delEsquema = $candidatas;
+                $candidatas = $candidatas->where('sede_id', $delCliente->id);
+                // Ninguna es de la sede del cliente: el archivo se contradice, y la fila no cae en esa sede en silencio.
+                // Es un error solo si alguna de esas sedes es de esta operación; si ninguna lo es, la fila es de otra
+                // operación y solo se cuenta (sin la sucursal, para que no se tome como propia)
+                if ($candidatas->isEmpty()) {
+                    $deEstaSede = fn (int $sedeId) => $this->enLaOperacion($sedeId, null, [...$operacion, 'sucursal_id' => null]);
+
+                    return $deEstaSede($delCliente->id) || $delEsquema->contains(fn ($s) => $deEstaSede($s['sede_id']))
+                        ? [null, null, false, self::SUCURSAL_DE_OTRA_SEDE]
+                        : [$delCliente->id, null, false, null];
+                }
             }
             if ($candidatas->count() === 1) {
-                return [$candidatas->first()['sede_id'], $candidatas->first()['id'], false];
+                return $conCliente($candidatas->first()['sede_id'], $candidatas->first()['id']);
+            }
+            if ($candidatas->pluck('sede_id')->unique()->count() > 1) {
+                $deVariasSedes = $candidatas;
             }
         }
 
@@ -491,63 +743,85 @@ class AnalizadorPreliquidacion
         if ($rutaNorm !== '') {
             foreach ($this->sucursalesPorAlias as $s) {
                 if ($rutaNorm === $s['alias'] || str_starts_with($rutaNorm, $s['alias'].' ')) {
-                    return [$s['sede_id'], $s['id'], false];
+                    // Un plan de otra sucursal que las del esquema no desempata: el archivo se contradice
+                    if ($deVariasSedes && ! $deVariasSedes->contains('id', $s['id'])) {
+                        break;
+                    }
+
+                    return $conCliente($s['sede_id'], $s['id']);
                 }
             }
         }
+        if ($deVariasSedes) {
+            // Sin cliente ni plan que decidan: si alguna de esas sedes es de esta operación, la fila es un error visible.
+            // Si ninguna lo es, la fila es de otra operación, sea cual sea: se devuelve una de ellas para solo contarla
+            $deEsta = $deVariasSedes->contains(fn ($s) => $this->enLaOperacion($s['sede_id'], $s['id'], $operacion));
 
-        $sedeNorm = MapeoColumnas::normalizar((string) $clienteCorporativo);
-        if ($sedeNorm !== '') {
-            $sede = $this->sedes->first(fn (Sede $s) => in_array($sedeNorm, [MapeoColumnas::normalizar($s->nombre), MapeoColumnas::normalizar($s->codigo)], true));
-            if ($sede) {
-                $activas = $sede->sucursales->where('activo', true);
-                $ciudadNorm = MapeoColumnas::normalizar((string) $ciudad);
-                $porCiudad = $activas->filter(fn ($s) => $ciudadNorm !== '' && MapeoColumnas::normalizar($s->ciudad) === $ciudadNorm);
-                $sucursal = $activas->count() === 1 ? $activas->first() : ($porCiudad->count() === 1 ? $porCiudad->first() : null);
+            return $deEsta ? [null, null, false, self::ESQUEMA_DE_VARIAS_SEDES] : [$deVariasSedes->first()['sede_id'], $deVariasSedes->first()['id'], false, null];
+        }
 
-                return [$sede->id, $sucursal?->id, false];
-            }
+        if ($delCliente) {
+            $activas = $delCliente->sucursales->where('activo', true);
+            $ciudadNorm = MapeoColumnas::normalizar((string) $ciudad);
+            $porCiudad = $activas->filter(fn ($s) => $ciudadNorm !== '' && MapeoColumnas::normalizar($s->ciudad) === $ciudadNorm);
+            $sucursal = $activas->count() === 1 ? $activas->first() : ($porCiudad->count() === 1 ? $porCiudad->first() : null);
+
+            return [$delCliente->id, $sucursal?->id, false, null];
         }
 
         if (! empty($opciones['sede_id'])) {
-            return [(int) $opciones['sede_id'], ! empty($opciones['sucursal_id']) ? (int) $opciones['sucursal_id'] : null, true];
+            return [(int) $opciones['sede_id'], ! empty($opciones['sucursal_id']) ? (int) $opciones['sucursal_id'] : null, true, null];
         }
 
-        return [null, null, false];
+        return [null, null, false, null];
+    }
+
+    /** @return list<string> las palabras de un nombre, normalizadas */
+    private static function palabras(?string $nombre): array
+    {
+        return array_values(array_filter(explode(' ', MapeoColumnas::normalizar($nombre))));
+    }
+
+    /** El nombre del asistente, normalizado; si vienen varios separados ("A / B", "A, B"), el primero. */
+    private static function nombrePrincipal(string $nombre): string
+    {
+        return MapeoColumnas::normalizar(preg_split('/\s*(?:[,;\/|]|\sy\s)\s*/i', $nombre)[0] ?? $nombre);
     }
 
     /**
-     * Sin cédula, por el nombre: el archivo trae los dos apellidos ("CRISTIAN ALEJANDRO APONZA MINA") y la persona
-     * puede tener uno solo: hay coincidencia si todas las palabras de su nombre están en el nombre del archivo.
+     * Quién de estas personas tiene ese nombre: int si es una sola, null si nadie, false si es ambiguo (hace falta la
+     * cédula). El archivo trae los dos apellidos ("CRISTIAN ALEJANDRO APONZA MINA") y la persona puede tener uno solo:
+     * hay coincidencia si todas las palabras de su nombre están en el del archivo. Gana el nombre exacto; sin él, la
+     * coincidencia parcial vale solo si es una: con dos o más ("Fernando Plaza" y "Juan Plaza Giraldo") no se elige
+     * a una en silencio, aunque una tenga más palabras.
+     *
+     * @param  Collection<int, array{id: int, tokens: list<string>, nombre: string}>  $personas
      */
-    private function resolverPersona(string $nombre, bool $sinCedula = false): ?int
+    private function porNombre(string $nombre, Collection $personas): int|false|null
     {
-        $personas = $sinCedula ? $this->personas->where('conCedula', false) : $this->personas;
-        // Si vienen varios asistentes separados ("A / B", "A, B"), se toma el primero
-        $principal = preg_split('/\s*(?:[,;\/|]|\sy\s)\s*/i', $nombre)[0] ?? $nombre;
-        $norm = MapeoColumnas::normalizar($principal);
+        $norm = self::nombrePrincipal($nombre);
         $tokens = array_flip(explode(' ', $norm));
 
-        $exacto = $personas->firstWhere('nombre', $norm);
-        if ($exacto) {
-            return $exacto['id'];
+        $exactos = $personas->where('nombre', $norm);
+        if ($exactos->isNotEmpty()) {
+            return $exactos->count() === 1 ? $exactos->first()['id'] : false;
         }
 
-        $candidatos = $personas
-            ->filter(fn ($e) => count($e['tokens']) >= 2 && collect($e['tokens'])->every(fn ($t) => isset($tokens[$t])))
-            ->sortByDesc(fn ($e) => count($e['tokens']))
-            ->values();
+        $candidatos = $personas->filter(fn ($e) => count($e['tokens']) >= 2 && collect($e['tokens'])->every(fn ($t) => isset($tokens[$t])));
 
-        if ($candidatos->isEmpty()) {
-            return null;
-        }
+        return match ($candidatos->count()) {
+            0 => null,
+            1 => $candidatos->first()['id'],
+            default => false,
+        };
+    }
 
-        // Dos personas igual de específicas = ambiguo: mejor no asignar
-        if ($candidatos->count() > 1 && count($candidatos[0]['tokens']) === count($candidatos[1]['tokens'])) {
-            return null;
-        }
+    /** Si el nombre del archivo es el de esa persona (la misma regla de porNombre). */
+    private function mismoNombre(int $persona, string $nombre): bool
+    {
+        $suyo = $this->palabras[$persona] ?? [];
 
-        return $candidatos[0]['id'];
+        return $suyo !== [] && is_int($this->porNombre($nombre, collect([['id' => $persona, 'nombre' => implode(' ', $suyo), 'tokens' => $suyo]])));
     }
 
     private function fecha(mixed $v): ?string
@@ -602,7 +876,7 @@ class AnalizadorPreliquidacion
         }
     }
 
-    /** @return array<string, int> clave fecha|codigo => id de la carga que ya la importó */
+    /** @return array<string, array{0: int|null, 1: bool}> clave fecha|codigo => la carga que ya la importó y si quien revisa la ve */
     private function ordenesExistentes(array $ordenes): array
     {
         if ($ordenes === []) {
@@ -623,7 +897,11 @@ class AnalizadorPreliquidacion
                 });
         }
 
-        return $existentes;
+        $visibles = Carga::withTrashed()->whereIn('id', array_filter(array_unique($existentes)))->get(['id', 'empresa_id', 'sede_id', 'sucursal_id'])
+            ->filter(fn (Carga $c) => $c->cabeEn($this->alcance))
+            ->modelKeys();
+
+        return array_map(fn ($carga) => [$carga, in_array($carga, $visibles, true)], $existentes);
     }
 
     /** @return array<string, true> */
@@ -647,11 +925,34 @@ class AnalizadorPreliquidacion
         $lista = [];
         $top = fn (array $conteos) => collect($conteos)->sortDesc()->map(fn ($n, $k) => ['valor' => (string) $k, 'ordenes' => $n])->values()->all();
 
+        // Primero: decide en qué sucursal quedan órdenes, y quien revisa debe verlo antes de confirmar
+        ['filas' => $filas, 'ordenes' => $ordenes, 'nombre' => $sucursal] = $a['sucursalDeLaCarga'];
+        if ($ordenes) {
+            $lista[] = ['tipo' => 'sucursal_de_la_carga', 'titulo' => 'Sucursal sin identificar en Drivin', 'detalle' => "No se pudo identificar la sucursal en Drivin: quedan en {$sucursal}. "
+                .($filas === 1 ? '1 fila' : "{$filas} filas").' ('.($ordenes === 1 ? '1 orden' : "{$ordenes} órdenes").') '
+                .($filas === 1 ? 'trae' : 'traen').' la sede, pero ni el esquema ni el plan dicen la sucursal. Revisa que sean de esta sucursal antes de confirmar.', 'items' => []];
+        }
+
         if ($a['vehiculos']) {
-            $lista[] = ['tipo' => 'vehiculos', 'titulo' => 'Vehículos nuevos', 'detalle' => 'Al importar se agregan a Flota con la descripción de Drivin. Allí puedes completar su tipo y su conductor habitual.', 'items' => $top($a['vehiculos'])];
+            $lista[] = ['tipo' => 'vehiculos', 'titulo' => 'Vehículos nuevos', 'detalle' => $a['agregaVehiculos']
+                ? 'Al importar se agregan a Flota con la descripción de Drivin. Allí puedes completar su tipo y su conductor habitual.'
+                // Flota es de todas las empresas: la completa quien la administra
+                : 'No están en Flota: se importan con su placa. Quien administra la Flota puede agregarlos y las próximas cargas los reconocerán.', 'items' => $top($a['vehiculos'])];
         }
         if ($a['auxiliares']) {
-            $lista[] = ['tipo' => 'auxiliares', 'titulo' => 'Auxiliares que aún no están en Usuarios', 'detalle' => 'Se importan con su nombre y su cédula. Cuando la persona se registre en Usuarios con esa cédula (o se importe el Excel del personal), sus entregas quedan a su nombre.', 'items' => $top($a['auxiliares'])];
+            $lista[] = ['tipo' => 'auxiliares', 'titulo' => 'Auxiliares sin identificar en Usuarios', 'detalle' => 'Se importan con el nombre y la cédula de Drivin. Cuando la persona quede registrada en Usuarios con esa cédula (o se importe el Excel del personal), sus entregas pasan a su nombre.', 'items' => $top($a['auxiliares'])];
+        }
+        if ($a['entregadoPor']) {
+            $lista[] = ['tipo' => 'entregado_por', 'titulo' => 'Entregas marcadas con la cuenta de otra persona', 'detalle' => 'La cédula de «Entregado por» no es la del asistente de la fila. La orden queda con el dueño de esa cuenta de Drivin: revisa quién la usó.', 'items' => $top($a['entregadoPor'])];
+        }
+        if ($a['asignacionPosterior']) {
+            $lista[] = ['tipo' => 'asignacion_posterior', 'titulo' => 'Asignaciones que empiezan después de la jornada', 'detalle' => 'Su asignación en esta operación empieza después de la fecha de sus órdenes. Sus órdenes sí se importan (Drivin dice que entregaron aquí); revisa la fecha de inicio de la asignación.', 'items' => $top($a['asignacionPosterior'])];
+        }
+        if ($a['otraSucursal']) {
+            $lista[] = ['tipo' => 'otra_sucursal', 'titulo' => 'Personal asignado a otra sucursal', 'detalle' => 'Trabajan en esta sede, pero su asignación es de otra sucursal. Sus órdenes sí se importan (pudieron cubrir esta sucursal); si ya trabajan aquí, actualiza su asignación.', 'items' => $top($a['otraSucursal'])];
+        }
+        if ($a['conductores']) {
+            $lista[] = ['tipo' => 'conductores', 'titulo' => 'Conductores sin asignación en esta operación', 'detalle' => 'No se encontraron por su nombre entre el personal asignado a la operación de sus órdenes. Sus órdenes sí se importan: si trabajan aquí, asígnalos.', 'items' => $top($a['conductores'])];
         }
         if ($a['motivos']) {
             $lista[] = ['tipo' => 'motivos', 'titulo' => 'Motivos de rechazo fuera del catálogo', 'detalle' => 'Se guardan como texto libre.', 'items' => $top($a['motivos'])];

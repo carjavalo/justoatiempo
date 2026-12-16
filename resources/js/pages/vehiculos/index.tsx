@@ -1,4 +1,4 @@
-import { AccionesFila } from '@/components/admin/acciones';
+import { AccionesFila, ANCHO_ACCIONES } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
 import { BarraFiltros, CampoBusqueda, FiltroLista, POCOS_PARA_FILTRAR, useFiltros } from '@/components/admin/filtros';
 import { FormularioLateral } from '@/components/admin/formulario-lateral';
@@ -10,6 +10,9 @@ import {
     EncabezadoModulo,
     EstadoBadge,
     EstadoVacio,
+    FilaBloque,
+    FilaTabla,
+    ListaBloques,
     Paginacion,
     SinResultados,
     Tabla,
@@ -88,10 +91,14 @@ export default function Vehiculos({ vehiculos, total, filtros, personas, tipos }
     };
 
     const guardar = () => {
-        const opciones = { preserveScroll: true, preserveState: true, onSuccess: () => {
+        const opciones = {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
                 borrador.limpiar();
                 setAbierto(false);
-            } };
+            },
+        };
         if (editando) form.put(route('vehiculos.update', editando.id), opciones);
         else form.post(route('vehiculos.store'), opciones);
     };
@@ -146,8 +153,9 @@ export default function Vehiculos({ vehiculos, total, filtros, personas, tipos }
         ) : (
             <span className="text-muted-foreground text-xs">Aún no ha salido</span>
         );
-    const accionesDe = (v: FilaVehiculo) => (
+    const accionesDe = (v: FilaVehiculo, lugar?: 'pie') => (
         <AccionesFila
+            lugar={lugar}
             nombre={`el vehículo ${v.placa}`}
             activo={v.activo}
             urlEstado={puede('vehiculos.estado') ? route('vehiculos.estado', v.id) : undefined}
@@ -226,7 +234,7 @@ export default function Vehiculos({ vehiculos, total, filtros, personas, tipos }
                             <>
                                 {/* Desde 1024 px, la tabla; debajo, un bloque por vehículo (nada se desplaza de lado) */}
                                 <div className="hidden lg:block">
-                                    <Tabla titulo="Flota" minimo="min-w-[680px]" columnas={['40%', '28%', '24%', '3.5rem']}>
+                                    <Tabla titulo="Flota" minimo="min-w-[780px]" columnas={['35%', '25%', '21%', ANCHO_ACCIONES]}>
                                         <thead className="text-muted-foreground border-b">
                                             <tr>
                                                 <th scope="col" className={claseTh}>
@@ -238,48 +246,39 @@ export default function Vehiculos({ vehiculos, total, filtros, personas, tipos }
                                                 <th scope="col" className={claseTh}>
                                                     Última jornada
                                                 </th>
-                                                <th scope="col" className={cn(claseTh, 'w-14')}>
+                                                <th scope="col" className={claseTh}>
                                                     <span className="sr-only">Acciones</span>
                                                 </th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y">
                                             {vehiculos.data.map((v) => (
-                                                <tr
-                                                    key={v.id}
-                                                    className={cn('hover:bg-muted/40 transition-colors', !v.activo && 'text-muted-foreground')}
-                                                >
+                                                <FilaTabla key={v.id} activo={v.activo}>
                                                     <th scope="row" className={cn(claseTd, 'font-normal')}>
                                                         {vehiculoDe(v)}
                                                     </th>
                                                     <td className={claseTd}>{conductorDe(v)}</td>
                                                     <td className={claseTd}>{usoDe(v)}</td>
-                                                    <td className={cn(claseTd, 'text-right')}>{accionesDe(v)}</td>
-                                                </tr>
+                                                    <td className={claseTd}>{accionesDe(v)}</td>
+                                                </FilaTabla>
                                             ))}
                                         </tbody>
                                     </Tabla>
                                 </div>
-                                <ul
-                                    role="list"
-                                    aria-label="Flota"
-                                    className="bg-card divide-y overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(16,24,40,0.04)] lg:hidden"
-                                >
+                                <ListaBloques titulo="Flota">
                                     {vehiculos.data.map((v) => (
-                                        <li key={v.id} className={cn('grid gap-3 px-4 py-4 sm:px-5', !v.activo && 'text-muted-foreground')}>
-                                            <div className="flex items-start justify-between gap-2">
-                                                <div className="min-w-0 flex-1">{vehiculoDe(v)}</div>
-                                                <div className="-mt-1 -mr-1">{accionesDe(v)}</div>
-                                            </div>
+                                        <FilaBloque key={v.id} activo={v.activo}>
+                                            {vehiculoDe(v)}
                                             <DatosBloque
                                                 datos={[
                                                     ...(v.conductor ? [['Conductor', conductorDe(v)] as [string, ReactNode]] : []),
                                                     ['Última jornada', usoDe(v)],
                                                 ]}
                                             />
-                                        </li>
+                                            {accionesDe(v, 'pie')}
+                                        </FilaBloque>
                                     ))}
-                                </ul>
+                                </ListaBloques>
                             </>
                         )}
 

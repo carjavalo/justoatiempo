@@ -1,23 +1,12 @@
-import { ConfirmarEliminar } from '@/components/admin/acciones';
+import { BotonFila, ConfirmarEliminar } from '@/components/admin/acciones';
 import { Campo } from '@/components/admin/campo';
-import { claseTd, claseTh } from '@/components/admin/piezas';
+import { claseFocoLista, claseTd, claseTh, propsLista } from '@/components/admin/piezas';
 import { AvisoBorrador } from '@/components/aviso-borrador';
 import { BotonEnviar } from '@/components/boton-enviar';
-import { DialogoFormulario } from '@/components/dialogo-formulario';
 import { Cifra, Cifras } from '@/components/cargas/piezas';
 import { EscalaSemaforo, EstadoBadge as EstadoNivel, Panel } from '@/components/dashboard/piezas';
-import {
-    CheckCircle2,
-    ClipboardCheck,
-    Download,
-    EnRevision,
-    Lock,
-    MessageCircle,
-    Pencil,
-    Plus,
-    Trash2,
-    Undo2,
-} from '@/components/iconos';
+import { DialogoFormulario } from '@/components/dialogo-formulario';
+import { CheckCircle2, ClipboardCheck, Download, EnRevision, Lock, MessageCircle, Pencil, Plus, Trash2, Undo2 } from '@/components/iconos';
 import InputError from '@/components/input-error';
 import { DialogoDescarga } from '@/components/linea/dialogo-descarga';
 import { LINEA_LOGISTICA, MarcoLinea } from '@/components/linea/marco-linea';
@@ -31,7 +20,7 @@ import { fmt, semaforo } from '@/lib/formato';
 import { propsCampo } from '@/lib/formularios';
 import { cn } from '@/lib/utils';
 import { router, useForm, usePage } from '@inertiajs/react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 
 interface Accion {
     id: number;
@@ -124,10 +113,24 @@ interface Props {
 
 const plural = (n: number, uno: string, varios: string) => `${fmt.numero(n)} ${n === 1 ? uno : varios}`;
 
-export default function Informes({ fecha, hoy, ultima, anterior, siguiente, sede, sedes, informes, resumen, porCiudad, tiposAccion, umbrales }: Props) {
+export default function Informes({
+    fecha,
+    hoy,
+    ultima,
+    anterior,
+    siguiente,
+    sede,
+    sedes,
+    informes,
+    resumen,
+    porCiudad,
+    tiposAccion,
+    umbrales,
+}: Props) {
     const puede = usePuede();
     const [descargar, setDescargar] = useState(false);
-    const [accion, setAccion] = useState<{ informe: Informe; fila: Fila } | null>(null);
+    // `focoAlCerrar`: el botón "Registrar acción" que abrió el formulario, para devolverle el foco al cerrar
+    const [accion, setAccion] = useState<{ informe: Informe; fila: Fila; focoAlCerrar: HTMLElement } | null>(null);
     const [observacion, setObservacion] = useState<Fila | null>(null);
 
     const ir = (cambios: { fecha?: string | null; sede?: number | null }) => {
@@ -237,7 +240,7 @@ export default function Informes({ fecha, hoy, ultima, anterior, siguiente, sede
                             key={informe.id}
                             informe={informe}
                             unico={informes.length === 1}
-                            onAccion={(fila) => setAccion({ informe, fila })}
+                            onAccion={(fila, boton) => setAccion({ informe, fila, focoAlCerrar: boton })}
                             onObservacion={setObservacion}
                         />
                     ))}
@@ -306,7 +309,7 @@ function InformeSede({
 }: {
     informe: Informe;
     unico: boolean;
-    onAccion: (f: Fila) => void;
+    onAccion: (f: Fila, boton: HTMLElement) => void;
     onObservacion: (f: Fila) => void;
 }) {
     const puede = usePuede();
@@ -382,7 +385,7 @@ function InformeSede({
                 <button
                     type="button"
                     onClick={() => onObservacion(l)}
-                    className="text-primary focus-visible:ring-ring mt-1 inline-flex items-center gap-1 rounded-sm text-xs font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+                    className="text-primary focus-visible:ring-ring mt-1 inline-flex min-h-6 items-center gap-1 rounded-sm text-xs font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
                 >
                     <Pencil className="size-3" aria-hidden="true" />
                     {l.observacion ? 'Editar observación' : 'Agregar observación'}
@@ -413,7 +416,9 @@ function InformeSede({
                 <span className="text-critical font-semibold">
                     No
                     {l.sinEvidencia > 0 && (
-                        <span className="text-muted-foreground block font-normal">{plural(l.sinEvidencia, 'orden sin fotos', 'órdenes sin fotos')}</span>
+                        <span className="text-muted-foreground block font-normal">
+                            {plural(l.sinEvidencia, 'orden sin fotos', 'órdenes sin fotos')}
+                        </span>
                     )}
                 </span>
             ) : (
@@ -421,25 +426,30 @@ function InformeSede({
             )}
         </div>
     );
+    // Las acciones de la persona con Editar y Eliminar a la vista. Si se elimina una, el foco pasa a la siguiente o a
+    // "Registrar acción" (también es una fila de la lista para eso), y si no queda nada, a la celda
     const acciones = (l: Fila) => (
-        <div className="text-xs">
+        <div {...propsLista} className={cn('rounded-md text-xs', claseFocoLista)}>
             {l.acciones.length > 0 && (
-                <ul role="list" className="grid gap-1.5">
+                <ul role="list" className="grid gap-2">
                     {l.acciones.map((a) => (
-                        <AccionRegistrada key={a.id} accion={a} editable={!cerrado} />
+                        <AccionRegistrada key={a.id} accion={a} auxiliar={l.auxiliar} editable={!cerrado} />
                     ))}
                 </ul>
             )}
             {!cerrado && l.auxiliarId && puede('seguimiento.registrar') && (
-                <button
-                    type="button"
-                    onClick={() => onAccion(l)}
-                    className="text-primary focus-visible:ring-ring mt-1 inline-flex items-center gap-1 rounded-sm text-xs font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
-                >
-                    <Plus className="size-3" aria-hidden="true" />
-                    Registrar acción
-                    <span className="sr-only"> para {l.auxiliar}</span>
-                </button>
+                <div data-fila="" className="mt-1">
+                    <button
+                        type="button"
+                        onClick={(e) => onAccion(l, e.currentTarget)}
+                        // 24 px de alto aunque el texto sea pequeño (WCAG 2.5.8)
+                        className="text-primary focus-visible:ring-ring inline-flex min-h-6 items-center gap-1 rounded-sm text-xs font-semibold underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+                    >
+                        <Plus className="size-3" aria-hidden="true" />
+                        Registrar acción
+                        <span className="sr-only"> para {l.auxiliar}</span>
+                    </button>
+                </div>
             )}
             {l.acciones.length === 0 && (cerrado || !l.auxiliarId || !puede('seguimiento.registrar')) && (
                 <span className="text-muted-foreground">Sin acción</span>
@@ -601,51 +611,45 @@ const COLOR_ACCION: Record<string, string> = {
     llamado_escrito: 'bg-critical-soft text-critical',
 };
 
-function AccionRegistrada({ accion, editable }: { accion: Accion; editable: boolean }) {
+/**
+ * Una acción registrada a la persona: su tipo y detalle y, debajo, Editar y Eliminar a la vista
+ * (components/admin/acciones.tsx), con el nombre de la persona en lo que oye un lector de pantalla.
+ */
+function AccionRegistrada({ accion, auxiliar, editable }: { accion: Accion; auxiliar: string; editable: boolean }) {
     const puede = usePuede();
-    const [modificando, setModificando] = useState(false);
+    const [editando, setEditando] = useState(false);
     const [eliminando, setEliminando] = useState(false);
+    const botonEditar = useRef<HTMLButtonElement>(null);
+    const botonEliminar = useRef<HTMLButtonElement>(null);
+    const deCual = `${accion.tipoLabel.toLowerCase()} de ${auxiliar}`;
     return (
-        <li className="flex items-start gap-1.5">
-            <span className="min-w-0 flex-1">
-                <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[0.7rem] font-semibold', COLOR_ACCION[accion.tipo])}>
-                    {accion.tipoLabel}
-                </span>
-                {accion.descripcion && <span className="mt-0.5 block break-words">{accion.descripcion}</span>}
+        <li data-fila="">
+            <span className={cn('inline-flex rounded-full px-2 py-0.5 text-[0.7rem] font-semibold', COLOR_ACCION[accion.tipo])}>
+                {accion.tipoLabel}
             </span>
+            {accion.descripcion && <span className="mt-0.5 block break-words">{accion.descripcion}</span>}
             {editable && puede('seguimiento.registrar') && (
                 <>
-                    <button
-                        type="button"
-                        onClick={() => setModificando(true)}
-                        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring rounded-sm p-0.5 focus-visible:ring-2 focus-visible:outline-hidden"
-                    >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                        <span className="sr-only">Editar {accion.tipoLabel}</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setEliminando(true)}
-                        className="text-muted-foreground hover:text-critical focus-visible:ring-ring rounded-sm p-0.5 focus-visible:ring-2 focus-visible:outline-hidden"
-                    >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                        <span className="sr-only">Eliminar {accion.tipoLabel}</span>
-                    </button>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <BotonFila ref={botonEditar} texto="Editar" de={deCual} icono={Pencil} onClick={() => setEditando(true)} />
+                        <BotonFila ref={botonEliminar} texto="Eliminar" de={deCual} icono={Trash2} peligro onClick={() => setEliminando(true)} />
+                    </div>
                     <ConfirmarEliminar
                         abierto={eliminando}
-                        nombre={`esta acción (${accion.tipoLabel})`}
+                        titulo={`¿Eliminar la acción «${accion.tipoLabel}» de ${auxiliar}?`}
                         url={route('seguimiento.eliminar', accion.id)}
                         consecuencia="Deja de contar en el seguimiento de la persona. No se borra: queda en el historial, con quién y cuándo se eliminó."
                         onCerrar={() => setEliminando(false)}
+                        origen={botonEliminar}
                     />
-                    {modificando && <DialogoModificarAccion accion={accion} onCerrar={() => setModificando(false)} />}
+                    {editando && <DialogoEditarAccion accion={accion} focoAlCerrar={botonEditar.current} onCerrar={() => setEditando(false)} />}
                 </>
             )}
         </li>
     );
 }
 
-function DialogoModificarAccion({ accion, onCerrar }: { accion: Accion; onCerrar: () => void }) {
+function DialogoEditarAccion({ accion, focoAlCerrar, onCerrar }: { accion: Accion; focoAlCerrar: HTMLElement | null; onCerrar: () => void }) {
     const { tiposAccion } = usePage<{ tiposAccion: Props['tiposAccion'] }>().props;
     const form = useForm({ tipo: accion.tipo, descripcion: accion.descripcion ?? '' });
     const borrador = useBorradorAlAbrir('informe-accion-corregir', accion.id, form);
@@ -666,6 +670,7 @@ function DialogoModificarAccion({ accion, onCerrar }: { accion: Accion; onCerrar
         <DialogoFormulario
             titulo="Editar la acción"
             descripcion="Corrige el tipo o el detalle de lo que se registró."
+            focoAlCerrar={focoAlCerrar}
             onCerrar={onCerrar}
             onEnviar={enviar}
             procesando={form.processing}
@@ -673,10 +678,21 @@ function DialogoModificarAccion({ accion, onCerrar }: { accion: Accion; onCerrar
             borrador={borrador}
         >
             <Campo id="tipo-accion" etiqueta="Acción" requerido error={form.errors.tipo}>
-                <Selector {...propsCampo('tipo-accion', form.errors.tipo)} valor={form.data.tipo} onCambio={(v) => form.setData('tipo', v)} opciones={tiposAccion} />
+                <Selector
+                    {...propsCampo('tipo-accion', form.errors.tipo)}
+                    valor={form.data.tipo}
+                    onCambio={(v) => form.setData('tipo', v)}
+                    opciones={tiposAccion}
+                />
             </Campo>
             <Campo id="detalle-accion" etiqueta="Detalle" error={form.errors.descripcion}>
-                <Textarea {...propsCampo('detalle-accion', form.errors.descripcion)} rows={3} maxLength={500} value={form.data.descripcion} onChange={(e) => form.setData('descripcion', e.target.value)} />
+                <Textarea
+                    {...propsCampo('detalle-accion', form.errors.descripcion)}
+                    rows={3}
+                    maxLength={500}
+                    value={form.data.descripcion}
+                    onChange={(e) => form.setData('descripcion', e.target.value)}
+                />
             </Campo>
         </DialogoFormulario>
     );
@@ -743,10 +759,12 @@ function DialogoAccion({
     fila,
     tiposAccion,
     umbrales,
+    focoAlCerrar,
     onCerrar,
 }: {
     informe: Informe;
     fila: Fila;
+    focoAlCerrar: HTMLElement;
     tiposAccion: Props['tiposAccion'];
     umbrales: Props['umbrales'];
     onCerrar: () => void;
@@ -780,6 +798,7 @@ function DialogoAccion({
     return (
         <DialogoFormulario
             titulo={`Acción para ${fila.auxiliar}`}
+            focoAlCerrar={focoAlCerrar}
             descripcion={`${[informe.sede, informe.sucursal].filter(Boolean).join(' · ')} · ${fmt.numero(fila.realizadas)} de ${fmt.numero(fila.asignadas)} entregas (${fmt.pct(fila.cumplimiento)}). ${fila.novedades}.`}
             onCerrar={onCerrar}
             onEnviar={enviar}

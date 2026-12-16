@@ -74,11 +74,12 @@ final class Permisos
 
     /**
      * Módulos que reúnen la información de todas las empresas: no se abren a quien ve solo la suya. Usuarios, el
-     * informe diario y el seguimiento sí: a esa persona le muestran solo lo de sus asignaciones.
+     * informe diario, el seguimiento y las cargas de Drivin sí: a esa persona le muestran solo lo de sus asignaciones
+     * (cada carga es de una operación: sube y revisa las de la suya).
      */
     public const MEZCLAN_EMPRESAS = [
         'roles', 'servicios', 'empresas', 'sedes', 'sucursales', 'solicitudes',
-        'cargas', 'auditoria', 'vehiculos', 'parametros',
+        'auditoria', 'vehiculos', 'parametros',
     ];
 
     /** Lo único que tiene sentido con el alcance "solo lo suyo": su tablero (su desempeño) y sus entregas. */
