@@ -30,6 +30,9 @@ class Tarifa extends Model
     /** Los porcentajes que se suman al total de una prefactura. */
     public const PORCENTAJES = ['administracion', 'imprevistos', 'utilidad', 'iva_utilidad'];
 
+    /** Lo que lleva un desprendible además de los turnos: auxilio de transporte del mes y porcentaje que se descuenta. */
+    public const DE_PAGO = ['auxilio_mes', 'salud_pension'];
+
     /** Qué tan específica es cada parte del lugar: la sucursal manda sobre la sede, esta sobre la empresa… */
     private const PESOS = ['sucursal_id' => 8, 'sede_id' => 4, 'empresa_id' => 2, 'ciudad' => 1];
 
@@ -37,6 +40,7 @@ class Tarifa extends Model
         'tipo', 'nombre', 'empresa_id', 'sede_id', 'sucursal_id', 'ciudad', 'desde',
         ...self::VALORES,
         'minutos_turno', 'noche_desde', 'noche_hasta', 'recargo_en_extra', 'recargo_madrugada',
+        'turno_proporcional', ...self::DE_PAGO,
         ...self::PORCENTAJES,
         'creada_por',
     ];
@@ -45,6 +49,7 @@ class Tarifa extends Model
     protected $attributes = [
         'minutos_turno' => 420, 'noche_desde' => '19:00', 'noche_hasta' => '06:00',
         'recargo_en_extra' => true, 'recargo_madrugada' => false,
+        'turno_proporcional' => false, 'auxilio_mes' => 0, 'salud_pension' => 0,
         'administracion' => 0, 'imprevistos' => 0, 'utilidad' => 0, 'iva_utilidad' => 0,
     ];
 
@@ -55,7 +60,8 @@ class Tarifa extends Model
             'minutos_turno' => 'integer',
             'recargo_en_extra' => 'boolean',
             'recargo_madrugada' => 'boolean',
-            ...array_fill_keys([...self::VALORES, ...self::PORCENTAJES], 'float'),
+            'turno_proporcional' => 'boolean',
+            ...array_fill_keys([...self::VALORES, ...self::PORCENTAJES, ...self::DE_PAGO], 'float'),
         ];
     }
 

@@ -16,11 +16,13 @@ interface Props {
     tarifas: Tarifa[];
     lugares: LugarTarifa[];
     ciudades: string[];
+    /** Las de pago solo llegan a quien ve los desprendibles. */
+    tipos: Tarifa['tipo'][];
 }
 
 const TIPOS: { tipo: Tarifa['tipo']; titulo: string; texto: string }[] = [
     { tipo: 'cobro', titulo: 'Lo que se cobra al cliente', texto: 'Con estas se calcula el cuadro de operaciones.' },
-    { tipo: 'pago', titulo: 'Lo que se paga a la persona', texto: 'Quedan listas para los desprendibles.' },
+    { tipo: 'pago', titulo: 'Lo que se paga a la persona', texto: 'Con estas se calculan los desprendibles.' },
 ];
 
 const porcentaje = (n: number) => `${n.toLocaleString('es-CO')} %`;
@@ -29,7 +31,7 @@ const porcentaje = (n: number) => `${n.toLocaleString('es-CO')} %`;
  * Las tarifas de cobro y de pago por lugar. Cuando un precio cambia se crea otra con su fecha («Cambiar precios»): lo
  * trabajado antes conserva la suya, y la anterior queda a la mano.
  */
-export default function Tarifas({ tarifas, lugares, ciudades }: Props) {
+export default function Tarifas({ tarifas, lugares, ciudades, tipos }: Props) {
     const puede = usePuede();
     const [formulario, setFormulario] = useState<{ tarifa: Tarifa | null; modo: 'crear' | 'editar'; origen: HTMLElement | null } | null>(null);
 
@@ -106,6 +108,7 @@ export default function Tarifas({ tarifas, lugares, ciudades }: Props) {
                     {...formulario}
                     lugares={lugares}
                     ciudades={ciudades}
+                    tipos={tipos}
                     onCerrar={() => setFormulario(null)}
                 />
             )}
@@ -135,6 +138,7 @@ function Tarjeta({
         `noche de ${horaCorta(t.noche_desde)} a ${horaCorta(t.noche_hasta)}`,
         t.recargo_en_extra ? 'la extra nocturna también lleva recargo' : 'la extra nocturna no lleva recargo',
         t.recargo_madrugada && 'el recargo cuenta la madrugada antes de amanecer',
+        t.turno_proporcional && 'el turno incompleto se paga por horas',
     ].filter(Boolean);
 
     return (
@@ -177,6 +181,11 @@ function Tarjeta({
 
             <div className="text-muted-foreground grid gap-1 text-xs text-pretty">
                 <p>{reglas.join(', ')}.</p>
+                {t.tipo === 'pago' && (
+                    <p>
+                        Auxilio de transporte de {pesosExactos(t.auxilio_mes)} al mes, salud y pensión {porcentaje(t.salud_pension)}.
+                    </p>
+                )}
                 {t.tipo === 'cobro' && (
                     <p>
                         Administración {porcentaje(t.administracion)}, imprevistos {porcentaje(t.imprevistos)}, utilidad {porcentaje(t.utilidad)}, IVA

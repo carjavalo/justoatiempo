@@ -25,11 +25,12 @@ use Inertia\Response;
  */
 class TarifaController extends Controller
 {
-    public function index(): Response
+    public function index(Request $request): Response
     {
         $turnos = $this->turnosPorTarifa();
         $hoy = today()->toDateString();
         $tarifas = Tarifa::with('empresa:id,nombre,deleted_at', 'sede:id,nombre,deleted_at', 'sucursal:id,nombre,deleted_at')
+            ->whereIn('tipo', $this->tipos($request))
             ->orderByDesc('desde')->orderByDesc('id')->get();
         // Entre las de un mismo lugar rige la última que ya empezó
         $vigentes = $tarifas->filter(fn (Tarifa $t) => $t->desde->toDateString() <= $hoy)->unique(fn (Tarifa $t) => $this->claveLugar($t))->pluck('id');
@@ -46,11 +47,12 @@ class TarifaController extends Controller
                     'desde' => $t->desde->toDateString(),
                     'estado' => $t->desde->toDateString() > $hoy ? 'programada' : ($vigentes->contains($t->id) ? 'vigente' : 'anterior'),
                     'turnos' => $turnos[$t->id] ?? 0,
-                    ...$t->only([...Tarifa::VALORES, ...Tarifa::PORCENTAJES, 'minutos_turno', 'recargo_en_extra', 'recargo_madrugada']),
+                    ...$t->only([...Tarifa::VALORES, ...Tarifa::PORCENTAJES, ...Tarifa::DE_PAGO, 'minutos_turno', 'recargo_en_extra', 'recargo_madrugada', 'turno_proporcional']),
                     'noche_desde' => substr($t->noche_desde, 0, 5),
                     'noche_hasta' => substr($t->noche_hasta, 0, 5),
                 ])
                 ->sortBy([['tipo', 'asc'], ['lugarNombre', 'asc'], ['desde', 'desc']])->values(),
+            'tipos' => $this->tipos($request),
             'lugares' => Lugares::para(Alcance::todo())->map(fn (array $l) => ['clave' => $l['clave'], 'nombre' => $l['nombre'], 'detalle' => $l['detalle'], 'ciudad' => $l['ciudad']]),
             'ciudades' => Sucursal::whereNotNull('ciudad')->where('ciudad', '!=', '')->distinct()->orderBy('ciudad')->pluck('ciudad'),
         ]);
@@ -65,6 +67,7 @@ class TarifaController extends Controller
 
     public function update(Request $request, Tarifa $tarifa): RedirectResponse
     {
+        abort_unless(in_array($tarifa->tipo, $this->tipos($request), true), 404);
         $datos = $this->validar($request, $tarifa);
         DB::transaction(function () use ($tarifa, $datos) {
             $antes = $tarifa->attributesToArray();
@@ -82,14 +85,25 @@ class TarifaController extends Controller
     }
 
     /** Solo si ningún turno se liquida con ella: si no, esos turnos cambiarían de precio o quedarían sin él. */
-    public function destroy(Tarifa $tarifa): RedirectResponse
+    public function destroy(Request $request, Tarifa $tarifa): RedirectResponse
     {
+        abort_unless(in_array($tarifa->tipo, $this->tipos($request), true), 404);
         $turnos = $this->turnosPorTarifa()[$tarifa->id] ?? 0;
         if ($turnos > 0) {
             return back()->with('error', "No se puede eliminar la tarifa {$tarifa->nombre}: ".($turnos === 1 ? 'un turno se calcula' : "{$turnos} turnos se calculan").' con ella.');
         }
 
         return $this->eliminarRegistro($tarifa, "la tarifa {$tarifa->nombre}", null, ['tarifa' => $tarifa->attributesToArray()]);
+    }
+
+    /**
+     * Las de pago dicen cuánto gana la gente: solo son de quien ve los desprendibles.
+     *
+     * @return list<string>
+     */
+    private function tipos(Request $request): array
+    {
+        return $request->user()->puede('desprendibles.ver') ? [Tarifa::COBRO, Tarifa::PAGO] : [Tarifa::COBRO];
     }
 
     /** @return array<string, mixed> */
@@ -105,7 +119,7 @@ class TarifaController extends Controller
         $turno = ['required', 'numeric', 'min:1000', 'max:99999999'];
 
         $datos = $request->validate([
-            'tipo' => ['required', Rule::in([Tarifa::COBRO, Tarifa::PAGO])],
+            'tipo' => ['required', Rule::in($this->tipos($request))],
             'nombre' => ['required', 'string', 'max:120'],
             'lugar' => ['nullable', Rule::in([...Lugares::para(Alcance::todo())->pluck('clave'), $suLugar])],
             'ciudad' => ['nullable', 'string', 'max:80'],
@@ -119,11 +133,15 @@ class TarifaController extends Controller
             'noche_hasta' => ['required', 'date_format:H:i', 'before:12:00'],
             'recargo_en_extra' => ['required', 'boolean'],
             'recargo_madrugada' => ['required', 'boolean'],
+            'turno_proporcional' => ['required_if:tipo,pago', 'boolean'],
+            'auxilio_mes' => ['required_if:tipo,pago', 'numeric', 'min:0', 'max:99999999'],
+            'salud_pension' => ['required_if:tipo,pago', 'numeric', 'min:0', 'max:100'],
         ], [
             'nombre.required' => 'Escribe un nombre para reconocerla.',
             'lugar.in' => 'Elige un lugar de la lista.',
             'desde.required' => 'Elige desde qué día rige.',
             'required' => 'Escribe este valor (0 si no aplica).',
+            'required_if' => 'Escribe este valor (0 si no aplica).',
             'numeric' => 'Escribe solo el número.',
             'turno.min' => 'Revisa el valor: es menor que $1.000.',
             'turno_dominical.min' => 'Revisa el valor: es menor que $1.000.',
@@ -139,9 +157,10 @@ class TarifaController extends Controller
         if ($lugar['sucursal_id']) {
             $datos['ciudad'] = null; // la sucursal ya está en una ciudad
         }
-        if ($datos['tipo'] === Tarifa::PAGO) {
-            $datos = [...$datos, ...array_fill_keys(Tarifa::PORCENTAJES, 0)]; // son del cobro
-        }
+        // Cada tipo tiene lo suyo
+        $datos = [...$datos, ...($datos['tipo'] === Tarifa::PAGO
+            ? array_fill_keys(Tarifa::PORCENTAJES, 0)
+            : ['turno_proporcional' => false, ...array_fill_keys(Tarifa::DE_PAGO, 0)])];
 
         $repetida = Tarifa::where(collect($datos)->only(['tipo', 'empresa_id', 'sede_id', 'sucursal_id', 'ciudad'])->all())
             ->whereDate('desde', $datos['desde'])

@@ -124,47 +124,12 @@ class ExportadorPrefactura
             // Los domingos y festivos van resaltados, como en el cuadro
             $hoja->getStyle("A{$f}:T{$f}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB(self::AMARILLO);
         }
-        $hoja->setCellValue("K{$f}", $this->hora($turno->hora_inicio));
-        $hoja->setCellValue("L{$f}", $this->hora($turno->hora_fin));
+        $hoja->setCellValue("K{$f}", FormulasTurno::hora($turno->hora_inicio));
+        $hoja->setCellValue("L{$f}", FormulasTurno::hora($turno->hora_fin));
 
-        foreach ($this->formulas($f, $tarifa) as $columna => $formula) {
+        foreach (FormulasTurno::fila($f, self::FILA_VALORES, $tarifa) as $columna => $formula) {
             $hoja->setCellValue($columna.$f, $formula);
         }
-    }
-
-    /**
-     * Las fórmulas de una fila, con las reglas de la tarifa. Las horas son fracciones de día: el turno termina en
-     * L+(L<K), que pasa de 1 cuando acaba al día siguiente.
-     *
-     * @return array<string, string>
-     */
-    private function formulas(int $f, Tarifa $t): array
-    {
-        $v = self::FILA_VALORES;
-        $fin = "(L{$f}+(L{$f}<K{$f}))";
-        $extra = "(K{$f}+{$t->minutos_turno}/1440)";
-        $anochece = $this->minutos($t->noche_desde);
-        $amanece = $this->minutos($t->noche_hasta);
-        // Lo que cae de noche entre dos horas: hasta el amanecer siguiente y, si sigue, desde el otro anochecer
-        $noche = fn (string $a, string $b) => "MAX(0,MIN({$b},1+{$amanece}/1440)-MAX({$a},{$anochece}/1440))"
-            ."+MAX(0,{$b}-MAX({$a},1+{$anochece}/1440))"
-            .($t->recargo_madrugada ? "+MAX(0,MIN({$b},{$amanece}/1440)-{$a})" : '');
-        $si = fn (string $dia, string $formula) => "=IF(I{$f}=\"{$dia}\",{$formula},0)";
-
-        $nocturnas = $noche($extra, $fin);
-        $recargo = $noche("K{$f}", $t->recargo_en_extra ? $fin : "MIN({$extra},{$fin})");
-
-        return [
-            'J' => "=IF(I{$f}=\"DIURNO\",{$this->numero($t->turno)},IF(I{$f}=\"DOMINGO\",{$this->numero($t->turno_dominical)},\"\"))",
-            'M' => "=IF(L{$f}<K{$f},L{$f}+1-K{$f},L{$f}-K{$f})",
-            'N' => $si('DIURNO', "MAX(0,{$fin}-{$extra}-O{$f})"),
-            'O' => $si('DIURNO', $nocturnas),
-            'P' => $si('DIURNO', $recargo),
-            'Q' => $si('DOMINGO', "MAX(0,{$fin}-{$extra}-R{$f})"),
-            'R' => $si('DOMINGO', $nocturnas),
-            'S' => $si('DOMINGO', $recargo),
-            'T' => "=J{$f}+(N{$f}*\$N\${$v}*24)+(O{$f}*\$O\${$v}*24)+(P{$f}*\$P\${$v}*24)+(Q{$f}*\$Q\${$v}*24)+(R{$f}*\$R\${$v}*24)+(S{$f}*\$S\${$v}*24)",
-        ];
     }
 
     /** Siempre como texto: un nombre que empiece por "=" no se vuelve fórmula. */
@@ -173,20 +138,9 @@ class ExportadorPrefactura
         $hoja->setCellValueExplicit($celda, $valor, $valor === null ? DataType::TYPE_NULL : DataType::TYPE_STRING);
     }
 
-    private function hora(string $hora): float
-    {
-        return $this->minutos($hora) / 1440;
-    }
-
-    private function minutos(string $hora): int
-    {
-        return (int) substr($hora, 0, 2) * 60 + (int) substr($hora, 3, 2);
-    }
-
-    /** Un número dentro de una fórmula: con punto decimal y sin ceros de más. */
     private function numero(float $valor): string
     {
-        return rtrim(rtrim(number_format($valor, 4, '.', ''), '0'), '.');
+        return FormulasTurno::numero($valor);
     }
 
     private function periodo(Carbon $desde, Carbon $hasta): string

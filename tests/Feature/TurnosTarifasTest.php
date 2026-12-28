@@ -256,7 +256,7 @@ class TurnosTarifasTest extends TestCase
         $this->assertCount(2, Bitacora::where('modelo_tipo', Tarifa::class)->sole()->cambios);
 
         // La de pago no lleva los porcentajes de la prefactura, y la de una sucursal no repite su ciudad
-        $pago = $this->crearTarifa(['tipo' => 'pago', 'nombre' => 'Pago', 'lugar' => $this->clave(), 'ciudad' => 'Cali']);
+        $pago = $this->crearTarifa(['tipo' => 'pago', 'nombre' => 'Pago', 'lugar' => $this->clave(), 'ciudad' => 'Cali', 'turno_proporcional' => true, 'auxilio_mes' => 249095, 'salud_pension' => 8]);
         $this->assertSame([0.0, 0.0, null], [$pago->administracion, $pago->utilidad, $pago->ciudad]);
         $general = $this->crearTarifa(['nombre' => 'General Bogotá', 'lugar' => '', 'ciudad' => 'Bogotá']);
         $this->assertSame([null, 'Bogotá'], [$general->empresa_id, $general->ciudad]);

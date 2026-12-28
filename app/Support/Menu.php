@@ -29,6 +29,7 @@ final class Menu
         'Liquidación' => [
             'turnos' => ['Cuadro de operaciones', 'turnos.index', 'turnos'],
             'prefacturas' => ['Prefactura', 'prefacturas.index', 'prefacturas'],
+            'desprendibles' => ['Desprendibles', 'desprendibles.index', 'desprendibles'],
             'tarifas' => ['Tarifas', 'tarifas.index', 'tarifas'],
         ],
         'Configuración' => [

@@ -16,6 +16,7 @@ use App\Http\Controllers\AuditoriaController;
 use App\Http\Controllers\CargaController;
 use App\Http\Controllers\CarnetController;
 use App\Http\Controllers\ContactoController;
+use App\Http\Controllers\DesprendibleController;
 use App\Http\Controllers\InformeController;
 use App\Http\Controllers\InformeLineaController;
 use App\Http\Controllers\LineaController;
@@ -203,6 +204,10 @@ Route::middleware(['auth'])->group(function () {
     Route::delete('turnos/{turno}', [TurnoController::class, 'destroy'])->middleware('permiso:turnos.eliminar')->name('turnos.destroy');
     Route::get('prefacturas', [PrefacturaController::class, 'index'])->middleware('permiso:prefacturas.ver')->name('prefacturas.index');
     Route::get('prefacturas/descargar', [PrefacturaController::class, 'descargar'])->middleware('permiso:prefacturas.descargar')->name('prefacturas.descargar');
+    Route::get('desprendibles', [DesprendibleController::class, 'index'])->middleware('permiso:desprendibles.ver')->name('desprendibles.index');
+    Route::get('desprendibles/descargar', [DesprendibleController::class, 'descargar'])->middleware('permiso:desprendibles.descargar')->name('desprendibles.descargar');
+    Route::post('desprendibles/formas', [DesprendibleController::class, 'formaDeTodos'])->middleware('permiso:desprendibles.editar')->name('desprendibles.formas');
+    Route::put('desprendibles/{persona}', [DesprendibleController::class, 'update'])->middleware('permiso:desprendibles.editar')->name('desprendibles.update');
     Route::get('tarifas', [TarifaController::class, 'index'])->middleware('permiso:tarifas.ver')->name('tarifas.index');
     Route::post('tarifas', [TarifaController::class, 'store'])->middleware('permiso:tarifas.crear')->name('tarifas.store');
     Route::put('tarifas/{tarifa}', [TarifaController::class, 'update'])->middleware('permiso:tarifas.editar')->name('tarifas.update');

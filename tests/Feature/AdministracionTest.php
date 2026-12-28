@@ -52,7 +52,7 @@ class AdministracionTest extends TestCase
                 ->where('menu.1.items.0.rutas', ['/lineas/logisticos', '/cargas', '/auditoria', '/trazabilidad', '/evidencias', '/informes', '/seguimiento', '/mis-entregas'])
                 ->where('menu.2.items', fn ($items) => $titulos($items) === ['Usuarios', 'Asignaciones', 'Roles'])
                 ->where('menu.3.items', fn ($items) => $titulos($items) === ['Empresas', 'Sedes', 'Sucursales', 'Solicitudes'])
-                ->where('menu.4.items', fn ($items) => $titulos($items) === ['Cuadro de operaciones', 'Prefactura', 'Tarifas'])
+                ->where('menu.4.items', fn ($items) => $titulos($items) === ['Cuadro de operaciones', 'Prefactura', 'Desprendibles', 'Tarifas'])
                 ->where('menu.5.items', fn ($items) => $titulos($items) === ['Líneas de servicio', 'Flota', 'Parámetros'])
                 // Sin empresas, lo primero es registrarlas
                 ->where('pendientes.0.clave', 'empezar')

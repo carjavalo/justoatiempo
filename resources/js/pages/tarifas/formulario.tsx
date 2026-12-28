@@ -41,6 +41,10 @@ export interface Tarifa extends Record<Valor | Porcentaje, number> {
     noche_hasta: string;
     recargo_en_extra: boolean;
     recargo_madrugada: boolean;
+    /** Solo en el pago: el turno incompleto se paga por horas, el auxilio del mes y el porcentaje que se descuenta. */
+    turno_proporcional: boolean;
+    auxilio_mes: number;
+    salud_pension: number;
 }
 
 export interface LugarTarifa {
@@ -72,6 +76,8 @@ const ORDEN_CAMPOS = [
     'desde',
     ...CAMPOS_VALOR,
     ...PORCENTAJES.map((p) => p.campo),
+    'auxilio_mes',
+    'salud_pension',
     'minutos_turno',
     'noche_desde',
     'noche_hasta',
@@ -84,11 +90,12 @@ interface Props {
     origen: HTMLElement | null;
     lugares: LugarTarifa[];
     ciudades: string[];
+    tipos: Tarifa['tipo'][];
     onCerrar: () => void;
 }
 
 /** Crear una tarifa, cambiar sus precios desde otra fecha (crea una nueva a partir de ella) o corregirla. */
-export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, onCerrar }: Props) {
+export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, tipos, onCerrar }: Props) {
     const editando = modo === 'editar';
     // Los números se escriben como texto ("135.627") y se leen al enviar
     const texto = (n: number | undefined) => (n === undefined ? '' : comoNumero(n));
@@ -115,6 +122,9 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
         noche_hasta: horaCorta(t?.noche_hasta ?? '06:00'),
         recargo_en_extra: t?.recargo_en_extra ?? true,
         recargo_madrugada: t?.recargo_madrugada ?? false,
+        turno_proporcional: t?.tipo === 'pago' ? t.turno_proporcional : true,
+        auxilio_mes: texto(t?.auxilio_mes ?? 0),
+        salud_pension: texto(t?.tipo === 'pago' ? t.salud_pension : 8),
     });
     const borrador = useBorradorAlAbrir('tarifas', `${modo}-${t?.id ?? 'nueva'}`, form);
     const { data, setData, errors } = form;
@@ -127,6 +137,8 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
             ...d,
             ...Object.fromEntries(CAMPOS_VALOR.map((c) => [c, leerPesos(d[c]) ?? d[c]])),
             ...Object.fromEntries(PORCENTAJES.map(({ campo }) => [campo, leerPorcentaje(d[campo]) ?? d[campo]])),
+            auxilio_mes: leerPesos(d.auxilio_mes) ?? d.auxilio_mes,
+            salud_pension: leerPorcentaje(d.salud_pension) ?? d.salud_pension,
             minutos_turno: duracion ? Number(duracion.slice(0, 2)) * 60 + Number(duracion.slice(3)) : d.minutos_turno,
             noche_desde: leerHora(d.noche_desde) ?? d.noche_desde,
             noche_hasta: leerHora(d.noche_hasta) ?? d.noche_hasta,
@@ -154,7 +166,7 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
     ];
     const deSucursal = data.lugar !== '' && !data.lugar.endsWith('-0');
 
-    const campoPesos = (campo: Valor, etiqueta: string) => (
+    const campoPesos = (campo: Valor | 'auxilio_mes', etiqueta: string) => (
         <div>
             <label htmlFor={campo} className="sr-only">
                 {etiqueta}
@@ -198,7 +210,7 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
             />
         </Campo>
     );
-    const casilla = (campo: 'recargo_en_extra' | 'recargo_madrugada', etiqueta: string, ayuda: string) => (
+    const casilla = (campo: 'recargo_en_extra' | 'recargo_madrugada' | 'turno_proporcional', etiqueta: string, ayuda: string) => (
         <div className="flex items-start gap-3">
             <Checkbox
                 id={campo}
@@ -248,18 +260,20 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
                 </p>
             )}
 
-            <OpcionesRadio
-                id="tipo"
-                etiqueta="Para qué es"
-                requerido
-                valor={data.tipo}
-                onCambio={(v) => setData('tipo', v)}
-                error={errors.tipo}
-                opciones={[
-                    { valor: 'cobro', texto: 'Cobrar al cliente' },
-                    { valor: 'pago', texto: 'Pagar a la persona' },
-                ]}
-            />
+            {tipos.length > 1 && (
+                <OpcionesRadio
+                    id="tipo"
+                    etiqueta="Para qué es"
+                    requerido
+                    valor={data.tipo}
+                    onCambio={(v) => setData('tipo', v)}
+                    error={errors.tipo}
+                    opciones={[
+                        { valor: 'cobro', texto: 'Cobrar al cliente' },
+                        { valor: 'pago', texto: 'Pagar a la persona' },
+                    ]}
+                />
+            )}
 
             <Campo id="nombre" etiqueta="Nombre" requerido error={errors.nombre}>
                 <Input
@@ -358,6 +372,34 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
                 </fieldset>
             )}
 
+            {data.tipo === 'pago' && (
+                <fieldset className="grid gap-3">
+                    <legend className="mb-3 font-bold">Con prestaciones</legend>
+                    <div className="grid items-end gap-3 sm:grid-cols-2">
+                        <div className="grid gap-2">
+                            <span className="text-sm leading-none font-medium" aria-hidden="true">
+                                Auxilio de transporte del mes *
+                            </span>
+                            {campoPesos('auxilio_mes', 'Auxilio de transporte del mes')}
+                        </div>
+                        <Campo id="salud_pension" etiqueta="Descuento de salud y pensión (%)" requerido error={errors.salud_pension}>
+                            <Input
+                                {...propsCampo('salud_pension', errors.salud_pension)}
+                                required
+                                inputMode="decimal"
+                                autoComplete="off"
+                                value={data.salud_pension}
+                                onChange={(e) => setData('salud_pension', e.target.value)}
+                                className="h-10 rounded-lg text-right tabular-nums"
+                            />
+                        </Campo>
+                    </div>
+                    <p className="text-muted-foreground text-xs">
+                        El auxilio se paga por día trabajado (el del mes entre 30). A quien no los lleva se le quitan en su desprendible.
+                    </p>
+                </fieldset>
+            )}
+
             <fieldset className="grid gap-4">
                 <legend className="mb-3 font-bold">Cómo se calcula</legend>
                 <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3">
@@ -371,6 +413,12 @@ export function FormularioTarifa({ tarifa: t, modo, origen, lugares, ciudades, o
                     'Dar recargo a quien empieza de madrugada',
                     'Por las horas antes de que termine la noche. El Excel actual no las cuenta.',
                 )}
+                {data.tipo === 'pago' &&
+                    casilla(
+                        'turno_proporcional',
+                        'Pagar por horas el turno incompleto',
+                        'Quien trabaja menos de la duración del turno recibe la parte que le toca.',
+                    )}
             </fieldset>
         </FormularioLateral>
     );

@@ -40,6 +40,10 @@ class CalculadoraTurno
             ? [$tarifa->turno_dominical, $tarifa->extra_dominical_diurna, $tarifa->extra_dominical_nocturna, $tarifa->recargo_nocturno_dominical]
             : [$tarifa->turno, $tarifa->extra_diurna, $tarifa->extra_nocturna, $tarifa->recargo_nocturno];
 
+        if ($tarifa->turno_proporcional) {
+            $turno *= min(1, ($fin - $inicio) / $tarifa->minutos_turno);
+        }
+
         return new TurnoLiquidado(
             dominical: $dominical,
             minutos: $fin - $inicio,
