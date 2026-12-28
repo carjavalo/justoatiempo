@@ -12,6 +12,7 @@ use App\Services\Liquidacion\TurnoLiquidado;
 use App\Support\Festivos;
 use App\Support\Lugares;
 use App\Support\OperacionLinea;
+use App\Support\SemanaCorte;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -61,7 +62,7 @@ class TurnoController extends Controller
         [$desde, $hasta] = isset($filtros['desde'])
             ? [Carbon::parse($filtros['desde']), Carbon::parse($filtros['hasta'])]
             // Sin elegir fechas, la semana del último turno: el corte en el que se está trabajando
-            : $this->semana(Carbon::parse($visibles()->max('fecha') ?? today()));
+            : SemanaCorte::de(Carbon::parse($visibles()->max('fecha') ?? today()));
 
         $consulta = $visibles()
             ->with(['persona:id,name,cedula,deleted_at', 'empresa:id,nombre,deleted_at', 'sede:id,nombre,deleted_at', 'sucursal:id,nombre,ciudad,deleted_at', 'vehiculo:id,placa,deleted_at'])
@@ -88,7 +89,7 @@ class TurnoController extends Controller
             'hay' => $visibles()->exists(),
             'filtros' => ['lugar' => $filtros['lugar'] ?? '', 'q' => $filtros['q'] ?? '', 'desde' => $desde->toDateString(), 'hasta' => $hasta->toDateString()],
             'primera' => ($primera = $visibles()->min('fecha')) ? Carbon::parse($primera)->toDateString() : null,
-            'semanas' => $this->semanasVecinas($desde),
+            'semanas' => SemanaCorte::vecinas($desde),
             'conValores' => $conValores,
             'lugares' => $lugares->map(fn (array $l) => ['clave' => $l['clave'], 'nombre' => $l['nombre'], 'detalle' => $l['detalle'], 'hoja' => $l['hoja']]),
             // Lo del formulario, solo para quien registra o edita
@@ -273,21 +274,6 @@ class TurnoController extends Controller
             'recargo' => $con->sum('recargoNocturno'),
             'total' => $conValores ? $con->sum('total') : null,
         ];
-    }
-
-    /** @return array{Carbon, Carbon} de lunes a domingo, sin pasar de hoy */
-    private function semana(Carbon $dia): array
-    {
-        return [$dia->copy()->startOfWeek(Carbon::MONDAY), $dia->copy()->endOfWeek(Carbon::SUNDAY)->startOfDay()->min(today())];
-    }
-
-    /** @return array{anterior: array{string, string}, siguiente: array{string, string}|null} */
-    private function semanasVecinas(Carbon $desde): array
-    {
-        $de = fn (Carbon $dia) => array_map(fn (Carbon $c) => $c->toDateString(), $this->semana($dia));
-        $siguiente = $desde->copy()->startOfWeek(Carbon::MONDAY)->addWeek();
-
-        return ['anterior' => $de($desde->copy()->startOfWeek(Carbon::MONDAY)->subWeek()), 'siguiente' => $siguiente->isFuture() ? null : $de($siguiente)];
     }
 
     /** @return array<string, string|null> */

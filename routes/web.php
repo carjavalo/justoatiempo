@@ -23,6 +23,7 @@ use App\Http\Controllers\MiCarnetController;
 use App\Http\Controllers\MisEntregasController;
 use App\Http\Controllers\NovedadController;
 use App\Http\Controllers\PanelController;
+use App\Http\Controllers\PrefacturaController;
 use App\Http\Controllers\ProgramacionController;
 use App\Http\Controllers\SeguimientoController;
 use App\Http\Controllers\TrazabilidadController;
@@ -200,6 +201,8 @@ Route::middleware(['auth'])->group(function () {
     Route::post('turnos', [TurnoController::class, 'store'])->middleware('permiso:turnos.registrar')->name('turnos.store');
     Route::put('turnos/{turno}', [TurnoController::class, 'update'])->middleware('permiso:turnos.editar')->name('turnos.update');
     Route::delete('turnos/{turno}', [TurnoController::class, 'destroy'])->middleware('permiso:turnos.eliminar')->name('turnos.destroy');
+    Route::get('prefacturas', [PrefacturaController::class, 'index'])->middleware('permiso:prefacturas.ver')->name('prefacturas.index');
+    Route::get('prefacturas/descargar', [PrefacturaController::class, 'descargar'])->middleware('permiso:prefacturas.descargar')->name('prefacturas.descargar');
     Route::get('tarifas', [TarifaController::class, 'index'])->middleware('permiso:tarifas.ver')->name('tarifas.index');
     Route::post('tarifas', [TarifaController::class, 'store'])->middleware('permiso:tarifas.crear')->name('tarifas.store');
     Route::put('tarifas/{tarifa}', [TarifaController::class, 'update'])->middleware('permiso:tarifas.editar')->name('tarifas.update');

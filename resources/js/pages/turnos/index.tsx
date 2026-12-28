@@ -16,8 +16,8 @@ import {
     SinResultados,
     Tabla,
 } from '@/components/admin/piezas';
-import { AlertTriangle, ChevronLeft, ChevronRight, Clock3, Plus } from '@/components/iconos';
-import { RangoFechas } from '@/components/rango-fechas';
+import { AlertTriangle, Clock3, Plus } from '@/components/iconos';
+import { type Semana, Semanas, type SemanasVecinas } from '@/components/semanas';
 import { Button } from '@/components/ui/button';
 import { usePuede } from '@/hooks/use-puede';
 import AppLayout from '@/layouts/app-layout';
@@ -38,7 +38,7 @@ interface Props extends DatosFormulario {
     hay: boolean;
     filtros: { lugar: string; q: string; desde: string; hasta: string };
     primera: string | null;
-    semanas: { anterior: [string, string]; siguiente: [string, string] | null };
+    semanas: SemanasVecinas;
     /** Si ve los valores en pesos (su rol ve las tarifas). */
     conValores: boolean;
 }
@@ -53,10 +53,8 @@ export default function Turnos({ turnos, resumen, hay, filtros, primera, semanas
     const [formulario, setFormulario] = useState<{ turno: FilaTurno | null; origen: HTMLElement | null } | null>(null);
     const filtrado = valores.lugar !== '' || valores.q !== '';
 
-    const irA = ([desde, hasta]: [string, string]) => ({
-        href: route('turnos.index', { ...(valores.lugar && { lugar: valores.lugar }), ...(valores.q && { q: valores.q }), desde, hasta }),
-        preserveScroll: true,
-    });
+    const urlSemana = ([desde, hasta]: Semana) =>
+        route('turnos.index', { ...(valores.lugar && { lugar: valores.lugar }), ...(valores.q && { q: valores.q }), desde, hasta });
 
     const botonNuevo = (texto: string) => (
         <Button onClick={() => setFormulario({ turno: null, origen: null })} className="h-10 rounded-lg px-4 font-semibold">
@@ -150,30 +148,17 @@ export default function Turnos({ turnos, resumen, hay, filtros, primera, semanas
                     />
                 ) : (
                     <>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Button asChild variant="outline" size="icon" className="size-10 rounded-lg">
-                                <Link {...irA(semanas.anterior)} aria-label="Semana anterior">
-                                    <ChevronLeft className="size-4" aria-hidden="true" />
-                                </Link>
-                            </Button>
-                            <RangoFechas
-                                desde={filtros.desde}
-                                hasta={filtros.hasta}
-                                activo
-                                primera={primera}
-                                onAplicar={(desde, hasta) => {
-                                    cambiar('desde', desde, { inmediato: false });
-                                    cambiar('hasta', hasta);
-                                }}
-                            />
-                            {semanas.siguiente && (
-                                <Button asChild variant="outline" size="icon" className="size-10 rounded-lg">
-                                    <Link {...irA(semanas.siguiente)} aria-label="Semana siguiente">
-                                        <ChevronRight className="size-4" aria-hidden="true" />
-                                    </Link>
-                                </Button>
-                            )}
-                        </div>
+                        <Semanas
+                            semanas={semanas}
+                            desde={filtros.desde}
+                            hasta={filtros.hasta}
+                            primera={primera}
+                            url={urlSemana}
+                            onAplicar={(desde, hasta) => {
+                                cambiar('desde', desde, { inmediato: false });
+                                cambiar('hasta', hasta);
+                            }}
+                        />
 
                         <Resumen resumen={resumen} />
 

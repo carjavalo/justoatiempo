@@ -50,13 +50,11 @@ class ExportadorPrefactura
             throw new InvalidArgumentException('No hay turnos para la prefactura.');
         }
 
-        $tarifas = [];
-        $grupos = [];
-        foreach ($turnos->sortBy(fn (TurnoTrabajado $t) => [$t->fecha->toDateString(), $t->hora_inicio, $t->id]) as $turno) {
-            $tarifa = $turno->tarifa(Tarifa::COBRO)
-                ?? throw new InvalidArgumentException("El turno del {$turno->fecha->format('d/m/Y')} no tiene tarifa de cobro.");
-            $tarifas[$tarifa->id] = $tarifa;
-            $grupos[$tarifa->id][] = $turno;
+        $grupos = (new Tarifario(Tarifa::COBRO))->agrupar($turnos);
+        foreach ($grupos as ['tarifa' => $tarifa, 'turnos' => $suyos]) {
+            if (! $tarifa) {
+                throw new InvalidArgumentException("El turno del {$suyos[0]->fecha->format('d/m/Y')} no tiene tarifa de cobro.");
+            }
         }
 
         $libro = IOFactory::load(resource_path(self::PLANTILLA));
@@ -67,8 +65,8 @@ class ExportadorPrefactura
             $copia->setTitle("Prefactura {$n}");
             $hojas[] = $libro->addSheet($copia);
         }
-        foreach (array_keys($grupos) as $i => $id) {
-            $this->hoja($hojas[$i], $tarifas[$id], $grupos[$id], $desde, $hasta, $elaboro, $reviso);
+        foreach ($grupos as $i => ['tarifa' => $tarifa, 'turnos' => $suyos]) {
+            $this->hoja($hojas[$i], $tarifa, $suyos, $desde, $hasta, $elaboro, $reviso);
         }
         $libro->setActiveSheetIndex(0);
 

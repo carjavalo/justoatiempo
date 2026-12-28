@@ -33,6 +33,25 @@ class Tarifario
         return $this->elegidas[$clave];
     }
 
+    /**
+     * Los turnos por la tarifa que les toca, en el orden en que aparece cada una (por fecha y hora). Los que no tienen
+     * van en un grupo con tarifa null.
+     *
+     * @param  iterable<TurnoTrabajado>  $turnos
+     * @return list<array{tarifa: Tarifa|null, turnos: list<TurnoTrabajado>}>
+     */
+    public function agrupar(iterable $turnos): array
+    {
+        $grupos = [];
+        foreach (collect($turnos)->sortBy(fn (TurnoTrabajado $t) => [$t->fecha->toDateString(), $t->hora_inicio, $t->id]) as $turno) {
+            $tarifa = $this->de($turno);
+            $grupos[$tarifa?->id ?? 0] ??= ['tarifa' => $tarifa, 'turnos' => []];
+            $grupos[$tarifa?->id ?? 0]['turnos'][] = $turno;
+        }
+
+        return array_values($grupos);
+    }
+
     /** Null si su lugar y su fecha no tienen tarifa. */
     public function liquidar(TurnoTrabajado $turno): ?TurnoLiquidado
     {
