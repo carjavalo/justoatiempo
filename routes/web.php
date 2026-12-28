@@ -9,6 +9,7 @@ use App\Http\Controllers\Admin\RolController;
 use App\Http\Controllers\Admin\SedeController;
 use App\Http\Controllers\Admin\SolicitudController;
 use App\Http\Controllers\Admin\SucursalController;
+use App\Http\Controllers\Admin\TarifaController;
 use App\Http\Controllers\Admin\UsuarioController;
 use App\Http\Controllers\Admin\VehiculoController;
 use App\Http\Controllers\AuditoriaController;
@@ -25,6 +26,7 @@ use App\Http\Controllers\PanelController;
 use App\Http\Controllers\ProgramacionController;
 use App\Http\Controllers\SeguimientoController;
 use App\Http\Controllers\TrazabilidadController;
+use App\Http\Controllers\TurnoController;
 use App\Models\LineaServicio;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -191,6 +193,17 @@ Route::middleware(['auth'])->group(function () {
     Route::delete('novedades/{novedad}', [NovedadController::class, 'destroy'])->middleware('permiso:novedades.eliminar')->name('novedades.destroy');
     Route::get('lineas/{linea}/informe', [InformeLineaController::class, 'index'])->middleware('permiso:informes.ver')->name('lineas.informe');
     Route::get('lineas/{linea}/informe/descargar', [InformeLineaController::class, 'descargar'])->middleware('permiso:informes.descargar')->name('lineas.informe.descargar');
+
+    // Liquidación: el cuadro de operaciones (un turno por fila) y las tarifas con que se calcula
+    Route::get('turnos', [TurnoController::class, 'index'])->middleware('permiso:turnos.ver')->name('turnos.index');
+    Route::get('turnos/calcular', [TurnoController::class, 'calcular'])->middleware('permiso:turnos.registrar,turnos.editar')->name('turnos.calcular');
+    Route::post('turnos', [TurnoController::class, 'store'])->middleware('permiso:turnos.registrar')->name('turnos.store');
+    Route::put('turnos/{turno}', [TurnoController::class, 'update'])->middleware('permiso:turnos.editar')->name('turnos.update');
+    Route::delete('turnos/{turno}', [TurnoController::class, 'destroy'])->middleware('permiso:turnos.eliminar')->name('turnos.destroy');
+    Route::get('tarifas', [TarifaController::class, 'index'])->middleware('permiso:tarifas.ver')->name('tarifas.index');
+    Route::post('tarifas', [TarifaController::class, 'store'])->middleware('permiso:tarifas.crear')->name('tarifas.store');
+    Route::put('tarifas/{tarifa}', [TarifaController::class, 'update'])->middleware('permiso:tarifas.editar')->name('tarifas.update');
+    Route::delete('tarifas/{tarifa}', [TarifaController::class, 'destroy'])->middleware('permiso:tarifas.eliminar')->name('tarifas.destroy');
 
     // Datos maestros. El personal (auxiliares, conductores, operarios) está en Usuarios
     Route::get('vehiculos', [VehiculoController::class, 'index'])->middleware('permiso:vehiculos.ver')->name('vehiculos.index');

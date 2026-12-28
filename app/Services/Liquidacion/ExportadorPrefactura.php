@@ -7,7 +7,6 @@ use App\Models\TurnoTrabajado;
 use App\Support\Festivos;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
@@ -112,7 +111,7 @@ class ExportadorPrefactura
     {
         $persona = $turno->persona;
         $hoja->setCellValue("A{$f}", FechaExcel::PHPToExcel($turno->fecha->toDateString()));
-        $this->texto($hoja, "B{$f}", $this->servicio($turno));
+        $this->texto($hoja, "B{$f}", mb_strtoupper($turno->servicio()));
         $this->texto($hoja, "C{$f}", $turno->vehiculo?->placa ?? 'BODEGA');
         $this->texto($hoja, "D{$f}", $turno->analista ? mb_strtoupper($turno->analista) : null);
         $this->texto($hoja, "E{$f}", mb_strtoupper((string) ($turno->sucursal?->ciudad ?? $persona?->ciudad)));
@@ -168,16 +167,6 @@ class ExportadorPrefactura
             'S' => $si('DOMINGO', $recargo),
             'T' => "=J{$f}+(N{$f}*\$N\${$v}*24)+(O{$f}*\$O\${$v}*24)+(P{$f}*\$P\${$v}*24)+(Q{$f}*\$Q\${$v}*24)+(R{$f}*\$R\${$v}*24)+(S{$f}*\$S\${$v}*24)",
         ];
-    }
-
-    /** La sede y su sucursal como en el cuadro: "TUGO SUR" para la sucursal Cali Sur (de Cali) de TuGo. */
-    private function servicio(TurnoTrabajado $turno): string
-    {
-        $sede = $turno->sede?->nombre ?? $turno->empresa?->nombre ?? '';
-        $sucursal = $turno->sucursal;
-        $zona = $sucursal ? Str::of($sucursal->nombre)->replace([$sede, (string) $sucursal->ciudad], '', false)->squish() : '';
-
-        return mb_strtoupper(Str::squish("{$sede} {$zona}"));
     }
 
     /** Siempre como texto: un nombre que empiece por "=" no se vuelve fórmula. */

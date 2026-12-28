@@ -2,11 +2,12 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 
 /**
  * Lo que vale un turno y cada hora extra o recargo en un lugar, desde una fecha: lo que se le cobra al cliente
@@ -64,19 +65,31 @@ class Tarifa extends Model
      */
     public static function para(string $tipo, Carbon $fecha, ?int $empresaId, ?int $sedeId = null, ?int $sucursalId = null, ?string $ciudad = null): ?self
     {
-        $lugar = ['sucursal_id' => $sucursalId, 'sede_id' => $sedeId, 'empresa_id' => $empresaId, 'ciudad' => $ciudad];
+        return self::elegir(static::where('tipo', $tipo)->get(), $fecha, $empresaId, $sedeId, $sucursalId, $ciudad);
+    }
 
-        return static::query()
-            ->where('tipo', $tipo)
-            ->whereDate('desde', '<=', $fecha->toDateString())
-            ->where(function (Builder $q) use ($lugar) {
-                foreach ($lugar as $columna => $valor) {
-                    $q->where(fn (Builder $c) => $c->whereNull($columna)->when($valor !== null, fn (Builder $o) => $o->orWhere($columna, $valor)));
-                }
-            })
-            ->get()
+    /**
+     * La misma elección entre tarifas ya leídas (todas de un tipo), para liquidar muchos turnos.
+     *
+     * @param  Collection<int, self>  $tarifas
+     */
+    public static function elegir(Collection $tarifas, Carbon $fecha, ?int $empresaId, ?int $sedeId = null, ?int $sucursalId = null, ?string $ciudad = null): ?self
+    {
+        $dia = $fecha->toDateString();
+        $aplica = fn (?int $propio, ?int $valor) => $propio === null || $propio === $valor;
+
+        return $tarifas
+            ->filter(fn (self $t) => $t->desde->toDateString() <= $dia
+                && $aplica($t->empresa_id, $empresaId) && $aplica($t->sede_id, $sedeId) && $aplica($t->sucursal_id, $sucursalId)
+                && ($t->ciudad === null || self::ciudadComparable($t->ciudad) === self::ciudadComparable($ciudad)))
             ->sortByDesc(fn (self $t) => [$t->especificidad(), $t->desde->toDateString(), $t->id])
             ->first();
+    }
+
+    /** "Bogotá" y "bogota" son la misma. */
+    private static function ciudadComparable(?string $ciudad): string
+    {
+        return Str::lower(Str::ascii(trim((string) $ciudad)));
     }
 
     private function especificidad(): int

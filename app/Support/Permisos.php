@@ -56,6 +56,14 @@ final class Permisos
             ],
         ],
         [
+            'clave' => 'liquidacion',
+            'titulo' => 'Liquidación',
+            'modulos' => [
+                'turnos' => ['titulo' => 'Cuadro de operaciones', 'descripcion' => 'Los turnos trabajados de cada persona, con sus horas extra y recargos. Los valores en pesos solo los ve quien también ve las tarifas.', 'acciones' => ['ver' => 'Ver', 'registrar' => 'Registrar', 'editar' => 'Editar', 'eliminar' => 'Eliminar']],
+                'tarifas' => ['titulo' => 'Tarifas', 'descripcion' => 'Lo que se cobra y lo que se paga por turno, hora extra y recargo en cada lugar.', 'acciones' => ['ver' => 'Ver', 'crear' => 'Crear', 'editar' => 'Editar', 'eliminar' => 'Eliminar']],
+            ],
+        ],
+        [
             'clave' => 'maestros',
             'titulo' => 'Datos maestros',
             'modulos' => [
@@ -79,7 +87,7 @@ final class Permisos
      */
     public const MEZCLAN_EMPRESAS = [
         'roles', 'servicios', 'empresas', 'sedes', 'sucursales', 'solicitudes',
-        'auditoria', 'vehiculos', 'parametros',
+        'auditoria', 'vehiculos', 'parametros', 'tarifas',
     ];
 
     /** Lo único que tiene sentido con el alcance "solo lo suyo": su tablero (su desempeño) y sus entregas. */

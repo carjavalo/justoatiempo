@@ -44,7 +44,7 @@ class AdministracionTest extends TestCase
         $this->actingAs($this->admin)->get('/panel')
             ->assertOk()
             ->assertInertia(fn (Assert $p) => $p->component('panel')
-                ->where('menu', fn ($menu) => collect($menu)->pluck('titulo')->all() === [null, 'Operación', 'Personas', 'Clientes', 'Configuración'])
+                ->where('menu', fn ($menu) => collect($menu)->pluck('titulo')->all() === [null, 'Operación', 'Personas', 'Clientes', 'Liquidación', 'Configuración'])
                 ->where('menu.0.items.0.titulo', 'Inicio')
                 ->where('menu.0.items.0.href', '/panel')
                 // Las líneas activas: «Apoyo operativo para plantas» quedó integrada en logística y personal
@@ -52,7 +52,8 @@ class AdministracionTest extends TestCase
                 ->where('menu.1.items.0.rutas', ['/lineas/logisticos', '/cargas', '/auditoria', '/trazabilidad', '/evidencias', '/informes', '/seguimiento', '/mis-entregas'])
                 ->where('menu.2.items', fn ($items) => $titulos($items) === ['Usuarios', 'Asignaciones', 'Roles'])
                 ->where('menu.3.items', fn ($items) => $titulos($items) === ['Empresas', 'Sedes', 'Sucursales', 'Solicitudes'])
-                ->where('menu.4.items', fn ($items) => $titulos($items) === ['Líneas de servicio', 'Flota', 'Parámetros'])
+                ->where('menu.4.items', fn ($items) => $titulos($items) === ['Cuadro de operaciones', 'Tarifas'])
+                ->where('menu.5.items', fn ($items) => $titulos($items) === ['Líneas de servicio', 'Flota', 'Parámetros'])
                 // Sin empresas, lo primero es registrarlas
                 ->where('pendientes.0.clave', 'empezar')
                 ->has('lineas', 7));

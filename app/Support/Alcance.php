@@ -114,6 +114,23 @@ final class Alcance
         });
     }
 
+    /** Limita una consulta con columnas empresa_id, sede_id y sucursal_id (los turnos trabajados) a sus lugares. */
+    public function filtrarLugares(Builder $q, string $tabla): Builder
+    {
+        if ($this->todo) {
+            return $q;
+        }
+
+        return $q->where(function (Builder $w) use ($tabla) {
+            $w->whereRaw('1 = 0');
+            foreach ($this->lugares as $l) {
+                $w->orWhere(fn (Builder $o) => $o->where("{$tabla}.empresa_id", $l['empresa'])
+                    ->when($l['sede'], fn ($s, int $id) => $s->where("{$tabla}.sede_id", $id))
+                    ->when($l['sucursal'], fn ($s, int $id) => $s->where("{$tabla}.sucursal_id", $id)));
+            }
+        });
+    }
+
     /** Limita una consulta de asignaciones a las que caen en sus lugares. */
     public function filtrarAsignaciones(Builder $asignaciones): Builder
     {

@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Str;
 
 /**
  * Lo que una persona trabajó un día en un lugar, con sus horas reales de inicio y fin: una fila del cuadro de
@@ -30,6 +31,16 @@ class TurnoTrabajado extends Model
     public function tarifa(string $tipo): ?Tarifa
     {
         return Tarifa::para($tipo, $this->fecha, $this->empresa_id, $this->sede_id, $this->sucursal_id, $this->sucursal?->ciudad);
+    }
+
+    /** Su lugar como en el cuadro: "TuGo Sur" para la sucursal Cali Sur (de Cali) de TuGo. */
+    public function servicio(): string
+    {
+        $sede = $this->sede?->nombre ?? $this->empresa?->nombre ?? '';
+        $sucursal = $this->sucursal;
+        $zona = $sucursal ? str_ireplace(array_filter([$sede, (string) $sucursal->ciudad]), '', $sucursal->nombre) : '';
+
+        return Str::squish("{$sede} {$zona}");
     }
 
     public function persona(): BelongsTo

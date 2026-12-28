@@ -26,6 +26,10 @@ final class Menu
             'sucursales' => ['Sucursales', 'sucursales.index', 'sucursales'],
             'solicitudes' => ['Solicitudes', 'solicitudes.index', 'solicitudes'],
         ],
+        'Liquidación' => [
+            'turnos' => ['Cuadro de operaciones', 'turnos.index', 'turnos'],
+            'tarifas' => ['Tarifas', 'tarifas.index', 'tarifas'],
+        ],
         'Configuración' => [
             'servicios' => ['Líneas de servicio', 'servicios.index', 'servicios'],
             'vehiculos' => ['Flota', 'vehiculos.index', 'vehiculos'],
