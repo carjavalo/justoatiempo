@@ -479,9 +479,9 @@ class User extends Authenticatable
     /** Si su rol abre algún módulo de la administración (usuarios, roles, empresas…). */
     public function administraAlgo(): bool
     {
-        // Administración y datos maestros (la flota, los parámetros)
+        // Administración, liquidación y datos maestros (la flota, los parámetros)
         foreach (Permisos::CATALOGO as $grupo) {
-            if (! in_array($grupo['clave'], ['administracion', 'maestros'], true)) {
+            if (! in_array($grupo['clave'], ['administracion', 'liquidacion', 'maestros'], true)) {
                 continue;
             }
             foreach (array_keys($grupo['modulos']) as $modulo) {

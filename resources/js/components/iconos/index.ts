@@ -21,6 +21,7 @@ export { CalendarDays } from './calendar-days';
 export { CalendarRange } from './calendar-range';
 export { ClipboardCheck } from './clipboard-check';
 export { Clock3 } from './clock3';
+export { Dinero } from './dinero';
 export { Cog } from './cog';
 export { Factory } from './factory';
 export { FileSpreadsheet } from './file-spreadsheet';
