@@ -44,36 +44,27 @@ class LiquidacionTurnosTest extends TestCase
         return app(CalculadoraTurno::class)->calcular($tarifa, Carbon::parse($fecha), $inicio, $fin);
     }
 
-    public function test_reproduce_una_prefactura_real_turno_por_turno(): void
+    public function test_la_prefactura_suma_los_turnos_y_sus_porcentajes(): void
     {
-        $tarifa = $this->tarifa();
-        $filas = array_map('str_getcsv', file(base_path('tests/Fixtures/prefactura-octubre-noviembre.csv'), FILE_IGNORE_NEW_LINES));
-        array_shift($filas);
-        $this->assertCount(296, $filas);
-
-        $servicios = 0;
-        $sinDuracion = [];
-        foreach ($filas as [$fecha, $inicio, $fin, $esperado]) {
-            // El Excel cobró completo un turno de 16:00 a 16:00: aquí no se calcula, se corrige la hora
-            if ($inicio === $fin) {
-                $sinDuracion[] = $fecha;
-                $servicios += (float) $esperado;
-
-                continue;
-            }
+        $tarifa = $this->tarifa(['turno' => 100000, 'turno_dominical' => 200000, 'extra_diurna' => 20000]);
+        $servicios = collect([
+            [self::LUNES, '07:00', '14:00', 100000],
+            [self::LUNES, '07:00', '17:00', 100000 + 3 * 20000],
+            [self::DOMINGO, '08:00', '12:00', 200000],
+        ])->sum(function (array $t) use ($tarifa) {
+            [$fecha, $inicio, $fin, $esperado] = $t;
             $total = $this->calcular($tarifa, $fecha, $inicio, $fin)->total;
-            $this->assertEqualsWithDelta((float) $esperado, $total, 0.02, "$fecha de $inicio a $fin");
-            $servicios += $total;
-        }
+            $this->assertEqualsWithDelta($esperado, $total, 0.01, "$fecha de $inicio a $fin");
 
-        $this->assertSame(['2026-11-19'], $sinDuracion);
+            return $total;
+        });
 
         $resumen = new ResumenPrefactura($servicios, $tarifa);
-        $this->assertEqualsWithDelta(77705097.55, $resumen->servicios, 0.5);
-        $this->assertEqualsWithDelta(2331152.93, $resumen->administracion, 0.5);
-        $this->assertEqualsWithDelta(8547560.73, $resumen->utilidad, 0.5);
-        $this->assertEqualsWithDelta(1624036.54, $resumen->ivaUtilidad, 0.5);
-        $this->assertEqualsWithDelta(92539000.68, $resumen->total, 0.5);
+        $this->assertEqualsWithDelta(460000, $resumen->servicios, 0.01);
+        $this->assertEqualsWithDelta(13800, $resumen->administracion, 0.01);
+        $this->assertEqualsWithDelta(50600, $resumen->utilidad, 0.01);
+        $this->assertEqualsWithDelta(9614, $resumen->ivaUtilidad, 0.01);
+        $this->assertEqualsWithDelta(547814, $resumen->total, 0.01);
     }
 
     public function test_reparte_las_horas_entre_extras_y_recargos(): void

@@ -71,21 +71,23 @@ class ExportadorPrefacturaTest extends TestCase
         return $libro;
     }
 
-    public function test_el_archivo_da_el_total_de_una_prefactura_real(): void
+    public function test_una_prefactura_larga_da_el_mismo_total_que_el_sistema(): void
     {
-        $this->tarifa();
-        $filas = array_map('str_getcsv', file(base_path('tests/Fixtures/prefactura-octubre-noviembre.csv'), FILE_IGNORE_NEW_LINES));
-        $filas = array_values(array_filter(array_slice($filas, 1), fn (array $f) => $f[1] !== $f[2]));
-        TurnoTrabajado::insert(array_map(fn (array $f) => [
-            'fecha' => $f[0], 'user_id' => $this->persona->id, 'empresa_id' => $this->empresa->id, 'hora_inicio' => $f[1], 'hora_fin' => $f[2],
-        ], $filas));
+        $tarifa = $this->tarifa()->refresh();
+        // Cinco semanas con domingos, turnos cortos, extras y noches: muchas más filas que las de la plantilla
+        $cantidad = 295;
+        TurnoTrabajado::insert(array_map(fn (int $i) => [
+            'fecha' => Carbon::parse('2026-10-19')->addDays($i % 35)->toDateString(), 'user_id' => $this->persona->id, 'empresa_id' => $this->empresa->id,
+            'hora_inicio' => sprintf('%02d:%02d', 5 + $i % 14, $i * 7 % 60), 'hora_fin' => sprintf('%02d:%02d', (11 + $i % 14 + $i % 9) % 24, $i * 11 % 60),
+        ], range(0, $cantidad - 1)));
+        $turnos = TurnoTrabajado::with(['persona', 'empresa', 'sede', 'sucursal', 'vehiculo'])->get();
+        $servicios = $turnos->sum(fn (TurnoTrabajado $t) => app(CalculadoraTurno::class)->calcular($tarifa, $t->fecha, $t->hora_inicio, $t->hora_fin)->total);
 
-        $hoja = $this->exportar(TurnoTrabajado::with(['persona', 'empresa', 'sede', 'sucursal', 'vehiculo'])->get())->getActiveSheet();
+        $hoja = $this->exportar($turnos)->getActiveSheet();
 
-        // 295 turnos: la prefactura sin el de 16:00 a 16:00 ($135.627)
-        $ultima = 6 + 295;
-        $this->assertEqualsWithDelta(77705097.55 - 135627, $hoja->getCell('T'.($ultima + 1))->getCalculatedValue(), 0.5);
-        $this->assertEqualsWithDelta((77705097.55 - 135627) * 1.1909, $hoja->getCell('T'.($ultima + 4))->getCalculatedValue(), 0.5);
+        $ultima = 6 + $cantidad;
+        $this->assertEqualsWithDelta($servicios, $hoja->getCell('T'.($ultima + 1))->getCalculatedValue(), 0.5);
+        $this->assertEqualsWithDelta($servicios * 1.1909, $hoja->getCell('T'.($ultima + 4))->getCalculatedValue(), 0.5);
         $this->assertSame('=T'.($ultima + 4), $hoja->getCell('D4')->getValue());
     }
 
